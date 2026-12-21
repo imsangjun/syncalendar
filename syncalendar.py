@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """
-캘린더 바탕화면 위젯 (Windows)
+Syncalendar — 캘린더 바탕화면 위젯 (Windows)
 
 - 네이버 캘린더(CalDAV), Google 캘린더(OAuth), iCal(.ics) 주소, 일반 CalDAV(iCloud 등)의
   일정을 한 위젯에 모아 바탕화면에 달력 + 일정 목록으로 보여 줍니다.
 - 비밀번호/토큰은 Windows 자격 증명 관리자(keyring)에 저장됩니다.
-- 실행:  pythonw naver_calendar_widget.py      (데모: --demo)
+- 실행:  pythonw syncalendar.py      (데모: --demo)
 """
 from __future__ import annotations
 
@@ -26,8 +26,9 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk, messagebox
 
-APP_NAME = "NaverCalendarWidget"
-APP_TITLE = "캘린더 위젯"
+APP_NAME = "Syncalendar"
+APP_TITLE = "Syncalendar"
+LEGACY_NAME = "NaverCalendarWidget"  # 예전 이름: 설정 폴더 · 저장된 비밀번호 · 자동 실행을 이어받음
 DEFAULT_SERVER = "https://caldav.calendar.naver.com/"
 NAVER_CAL_WEB = "https://calendar.naver.com/"
 CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP_NAME)
@@ -35,6 +36,42 @@ CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 CACHE_PATH = os.path.join(CONFIG_DIR, "cache.json")
 LOG_PATH = os.path.join(CONFIG_DIR, "error.log")
 KEYRING_SERVICE = APP_NAME
+LEGACY_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), LEGACY_NAME)
+
+
+def _keyring_get(key: str) -> str | None:
+    """새 이름으로 찾고, 없으면 예전 이름에서 찾아 새 이름으로 옮겨 둠."""
+    import keyring
+    v = keyring.get_password(KEYRING_SERVICE, key)
+    if v is None:
+        v = keyring.get_password(LEGACY_NAME, key)
+        if v is not None:
+            try:
+                keyring.set_password(KEYRING_SERVICE, key, v)
+            except Exception:
+                pass
+    return v
+
+
+def migrate_legacy() -> None:
+    """예전 이름(NaverCalendarWidget)으로 쓰던 설정·자동 실행을 새 이름으로 옮김 (한 번만)."""
+    try:
+        if not os.path.exists(CONFIG_DIR) and os.path.isdir(LEGACY_DIR):
+            import shutil
+            shutil.copytree(LEGACY_DIR, CONFIG_DIR)
+    except Exception:
+        pass
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as k:
+            try:
+                winreg.QueryValueEx(k, LEGACY_NAME)
+            except FileNotFoundError:
+                return
+            winreg.DeleteValue(k, LEGACY_NAME)
+            winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, autostart_command())
+    except Exception:
+        pass
 
 WEEKDAYS = ["월", "화", "수", "목", "금", "토", "일"]
 PALETTE = ["#03C75A", "#4A7DFF", "#FF6B6B", "#FFA94D", "#9775FA",
@@ -121,8 +158,7 @@ def get_password(username: str) -> str | None:
     if not username:
         return None
     try:
-        import keyring
-        return keyring.get_password(KEYRING_SERVICE, username)
+        return _keyring_get(username)
     except Exception as e:
         log_error(f"keyring get: {e}")
         return None
@@ -567,8 +603,7 @@ def _secret_key(acct: dict) -> str:
 
 def get_secret(acct: dict) -> str | None:
     try:
-        import keyring
-        return keyring.get_password(KEYRING_SERVICE, _secret_key(acct))
+        return _keyring_get(_secret_key(acct))
     except Exception as e:
         log_error(f"keyring get: {e}")
         return None
@@ -1627,6 +1662,9 @@ class CalendarWidget:
         lw = max(s, int(round(1.6 * self.k * s)))
         u = S / 24.0
 
+        def bg_or(_c):
+            return ImageColor.getrgb(_c) + (0,)
+
         def line(*pts, close=False):
             p = [(x * u, y * u) for x, y in pts]
             if close:
@@ -1641,6 +1679,37 @@ class CalendarWidget:
             pts = [(12 + rr * math.cos(math.radians(a)), 12 + rr * math.sin(math.radians(a))) for a in range(0, 316, 5)]
             line(*pts, (19.6, 8.6))
             line((19.6, 4.2), (19.6, 8.6), (15.2, 8.6))
+        elif name == "user":  # 계정: 머리 + 어깨
+            d.ellipse((8.4 * u, 3.8 * u, 15.6 * u, 11 * u), outline=color, width=lw)
+            d.arc((5 * u, 14.4 * u, 19 * u, 28.4 * u), 180, 360, fill=color, width=lw)
+            line((5, 21.4), (5, 20.6))
+            line((19, 21.4), (19, 20.6))
+        elif name == "sliders":  # 일반: 조절 막대 두 줄
+            line((4, 8), (20, 8))
+            line((4, 16), (20, 16))
+            for cx_, cy_ in ((9, 8), (15, 16)):
+                rr_ = 2.6
+                d.ellipse(((cx_ - rr_) * u, (cy_ - rr_) * u, (cx_ + rr_) * u, (cy_ + rr_) * u), fill=bg_or(color),
+                          outline=color, width=lw)
+        elif name == "palette":  # 모양: 겹친 세 원 (색)
+            for cx_, cy_ in ((12, 8.8), (8.7, 14.6), (15.3, 14.6)):
+                rr_ = 4.9
+                d.ellipse(((cx_ - rr_) * u, (cy_ - rr_) * u, (cx_ + rr_) * u, (cy_ + rr_) * u), outline=color, width=lw)
+        elif name == "bell":  # 알림
+            line((6, 16.5), (6, 11), close=False)
+            d.arc((6 * u, 5 * u, 18 * u, 17 * u), 180, 360, fill=color, width=lw)
+            line((18, 11), (18, 16.5))
+            line((4.6, 16.8), (19.4, 16.8))
+            d.arc((9.6 * u, 17.4 * u, 14.4 * u, 22.2 * u), 0, 180, fill=color, width=lw)
+            line((12, 3.4), (12, 5))
+        elif name == "widget":  # 위젯: 네 칸
+            for x_, y_ in ((4, 4), (13.4, 4), (4, 13.4), (13.4, 13.4)):
+                d.rounded_rectangle((x_ * u, y_ * u, (x_ + 6.6) * u, (y_ + 6.6) * u), radius=1.8 * u,
+                                    outline=color, width=lw)
+        elif name == "info":  # 정보: 원 + i
+            d.ellipse((3.6 * u, 3.6 * u, 20.4 * u, 20.4 * u), outline=color, width=lw)
+            line((12, 11.2), (12, 16.4))
+            d.ellipse((10.85 * u, 6.9 * u, 13.15 * u, 9.2 * u), fill=color)
         elif name == "contrast":  # 불투명도: 반쯤 채운 원
             d.ellipse((4 * u, 4 * u, 20 * u, 20 * u), outline=color, width=lw)
             d.pieslice((4 * u, 4 * u, 20 * u, 20 * u), 90, 270, fill=color)
@@ -3971,8 +4040,8 @@ class RoundBtn(tk.Canvas):
 
 class SettingsDialog:
     """대시보드형 설정 창: 왼쪽 메뉴 + 오른쪽 카드. 바꾸는 즉시 위젯에 반영됨."""
-    PAGES = [("account", "◉  계정"), ("general", "⚙  일반"), ("look", "◐  모양"),
-             ("notify", "◈  알림"), ("widget", "▣  위젯"), ("info", "ⓘ  정보")]
+    PAGES = [("account", "계정", "user"), ("general", "일반", "sliders"), ("look", "모양", "palette"),
+             ("notify", "알림", "bell"), ("widget", "위젯", "widget"), ("info", "정보", "info")]
     TILES = [("naver", "네이버", "naver", None),
              ("google", "Google", "google", None),
              ("icloud", "iCloud", "caldav", dict(name="iCloud", server="https://caldav.icloud.com/")),
@@ -4252,9 +4321,10 @@ class SettingsDialog:
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
         tk.Frame(side, bg=P["side"], height=self.px(12)).pack()
-        for key, text in self.PAGES:
+        for key, text, ico in self.PAGES:
             on = key == self.page
-            RoundBtn(side, self.app, text, (lambda k=key: self.show_page(k)), font=self.font(11, on),
+            icon = self.app._line_icon(ico, P["ok"] if on else P["sub"], self.px(18))
+            RoundBtn(side, self.app, text, (lambda k=key: self.show_page(k)), font=self.font(11, on), icon=icon,
                      fg=P["ok"] if on else P["fg"], fill=P["sel"] if on else None,
                      hover=None if on else P["hover"], anchor="w", padx=14, pady=8,
                      width=self.px(156)).pack(padx=self.px(10), pady=self.px(1))
@@ -4722,17 +4792,8 @@ class SettingsDialog:
 
     # ---------- 정보 ----------
     def page_info(self, f):
-        P, app = self.P, self.app
+        app = self.app
         self.section(f, "정보")
-        c = self.card(f)
-        row = tk.Frame(c, bg=P["card"])
-        row.pack(fill="x", padx=self.px(16), pady=self.px(14))
-        tk.Label(row, image=self.icon("naver", self.px(44)), bg=P["card"]).pack(side="left")
-        mid = tk.Frame(row, bg=P["card"])
-        mid.pack(side="left", padx=self.px(12))
-        self.lbl(mid, APP_TITLE, 12, True, bg=P["card"], anchor="w").pack(fill="x")
-        self.lbl(mid, "네이버 · Google · iCloud · iCal 캘린더를 바탕화면 위젯 하나로", 9, fg=P["sub"],
-                 bg=P["card"], anchor="w").pack(fill="x")
         c = self.card(f)
         right = self.setting_row(c, "비밀번호·로그인 정보",
                                  "Windows 자격 증명 관리자에 암호화해서 저장합니다. 설정 파일에는 들어가지 않아요.",
@@ -5735,6 +5796,8 @@ def main():
     demo = "--demo" in sys.argv
     if not demo and not single_instance():
         return
+    if not demo:
+        migrate_legacy()
     enable_dpi_awareness()
     try:
         CalendarWidget(demo=demo).run()

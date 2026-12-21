@@ -1,5 +1,5 @@
-﻿# 네이버 캘린더 위젯 - exe 빌드 스크립트
-# 사용법:  PowerShell 에서  .\build.ps1   (결과물: dist\NaverCalendarWidget.exe)
+﻿# Syncalendar - exe 빌드 스크립트
+# 사용법:  PowerShell 에서  .\build.ps1   (결과물: dist\Syncalendar.exe)
 param(
     [string]$Venv = (Join-Path $PSScriptRoot ".venv")
 )
@@ -16,15 +16,15 @@ $py = "$Venv\Scripts\python.exe"
 & $py -m pip install -r requirements.txt pyinstaller
 
 # 아이콘 생성
-& $py -c "import naver_calendar_widget as w; img=w.make_icon_image(256); img.save('app.ico', sizes=[(16,16),(32,32),(48,48),(256,256)])"
+& $py -c "import syncalendar as w; img=w.make_icon_image(256); img.save('app.ico', sizes=[(16,16),(32,32),(48,48),(256,256)])"
 
 & $py -m PyInstaller --noconfirm --onefile --windowed `
-    --name NaverCalendarWidget `
+    --name Syncalendar `
     --icon app.ico `
     --hidden-import keyring.backends.Windows `
     --hidden-import pystray._win32 `
     --collect-data recurring_ical_events `
-    naver_calendar_widget.py
+    syncalendar.py
 
 Write-Host ""
-Write-Host "완료: $(Join-Path $PSScriptRoot 'dist\NaverCalendarWidget.exe')"
+Write-Host "완료: $(Join-Path $PSScriptRoot 'dist\Syncalendar.exe')"

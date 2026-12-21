@@ -1,6 +1,6 @@
-# 캘린더 바탕화면 위젯 (Windows)
+# Syncalendar
 
-여러 캘린더의 일정을 한데 모아 바탕화면에 작은 달력 + 일정 목록으로 띄워 주는 프로그램입니다.
+네이버 · Google · iCloud · iCal 캘린더의 일정을 한데 모아 바탕화면에 작은 달력 + 일정 목록으로 띄워 주는 Windows 위젯입니다.
 
 | 연결 방식 | 보기 | 일정 추가 | 필요한 것 |
 |---|---|---|---|
@@ -90,7 +90,7 @@ Python 3.10 이상이 설치된 PC 에서:
 .\build.ps1
 ```
 
-`dist\NaverCalendarWidget.exe` 가 만들어집니다. 이 파일 하나만 원하는 곳에 두고 실행하면 됩니다.
+`dist\Syncalendar.exe` 가 만들어집니다. 이 파일 하나만 원하는 곳에 두고 실행하면 됩니다.
 
 ### 방법 B — Python 으로 바로 실행
 
@@ -99,10 +99,10 @@ pip install -r requirements.txt
 ```
 
 ```powershell
-pythonw naver_calendar_widget.py
+pythonw syncalendar.py
 ```
 
-일정 없이 화면만 보고 싶다면 `python naver_calendar_widget.py --demo`.
+일정 없이 화면만 보고 싶다면 `python syncalendar.py --demo`.
 
 ## 3. 처음 설정
 
@@ -150,10 +150,10 @@ Google 은 외부 프로그램에 비밀번호 로그인을 허용하지 않아�
 
 ## 파일 위치
 
-- 설정: `%APPDATA%\NaverCalendarWidget\config.json`
-- 일정 캐시: `%APPDATA%\NaverCalendarWidget\cache.json`
-- 오류 기록: `%APPDATA%\NaverCalendarWidget\error.log`
-- 비밀번호: Windows 자격 증명 관리자 → 일반 자격 증명 → `NaverCalendarWidget`
+- 설정: `%APPDATA%\Syncalendar\config.json`
+- 일정 캐시: `%APPDATA%\Syncalendar\cache.json`
+- 오류 기록: `%APPDATA%\Syncalendar\error.log`
+- 비밀번호: Windows 자격 증명 관리자 → 일반 자격 증명 → `Syncalendar`
 
 ## 문제 해결
 
@@ -163,3 +163,5 @@ Google 은 외부 프로그램에 비밀번호 로그인을 허용하지 않아�
 - **캘린더가 안 보임**: 설정의 "표시할 캘린더"에 체크했는지 확인하세요.
 - 상태 줄의 ⚠ 에 마우스를 올리면 어느 계정이 왜 실패했는지 나옵니다.
 - **그 밖의 오류**: `error.log` 내용을 확인하세요.
+
+> 예전 이름(NaverCalendarWidget)으로 쓰던 설정·로그인 정보·자동 실행은 Syncalendar 를 처음 켤 때 그대로 이어받습니다.
