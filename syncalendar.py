@@ -82,13 +82,13 @@ THEMES = {
                   hover="#F3F5F7", sun="#E5484D", sat="#3E7BFA",
                   today_bg="#03C75A", today_fg="#FFFFFF", sel="#D3F5E2",
                   other="#C4C8CE", accent="#03C75A", header_bg="#FFFFFF",
-                  today_cell="#FFFFFF", today_hi="#D9F2C2", today_num="#02A44D",
+                  today_cell="#FFFFFF", today_hi="#D9F2C2", sel_cell="#EDF7F0", today_num="#02A44D",
                   seg="#F1F3F5", seg_on="#FFFFFF", border="#E1E4E8"),
     "dark": dict(bg="#1F2125", fg="#ECEDEE", sub="#8D939C", line="#2E3136",
                  hover="#2A2D32", sun="#FF6B6E", sat="#6EA0FF",
                  today_bg="#03C75A", today_fg="#FFFFFF", sel="#1E3D2C",
                  other="#4A4F57", accent="#03C75A", header_bg="#1F2125",
-                 today_cell="#1F2125", today_hi="#2F4D2B", today_num="#3DD68C",
+                 today_cell="#1F2125", today_hi="#2F4D2B", sel_cell="#25302A", today_num="#3DD68C",
                  seg="#2A2D32", seg_on="#3B3F46", border="#3A3E45"),
 }
 
@@ -1639,12 +1639,13 @@ class CalendarWidget:
     def _badge(self, cx, cy, w, h, r, color, tags=()):
         return self._round(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, color, tags=tags)
 
-    def _blink_bg(self, x0, y0, x1, y1, tags=()):
-        """오늘 칸 배경 (평소엔 배경색과 같고, 오늘 버튼을 누르면 깜빡임)."""
+    def _blink_bg(self, x0, y0, x1, y1, tags=(), base=None):
+        """오늘 칸 배경 (평소엔 배경색 · 선택하면 은은한 색, 오늘 버튼을 누르면 깜빡임)."""
         w, h = round(x1 - x0), round(y1 - y0)
+        base = base or self.theme["today_cell"]
         it = self.canvas.create_image(round(x0), round(y0), anchor="nw", tags=tuple(tags) + ("todaybg",),
-                                      image=self._rimg(w, h, self.R, self.theme["today_cell"]))
-        self._blink_items.append((it, w, h))
+                                      image=self._rimg(w, h, self.R, base))
+        self._blink_items.append((it, w, h, base))
         return it
 
     def _line_icon(self, name: str, color: str, size: int | None = None, angle: int = 0):
@@ -1941,9 +1942,9 @@ class CalendarWidget:
                     c.create_rectangle(cx0 + 1, cy0 + 1, cx1 - 1, cy1 - 1, fill=t["bg"], outline="", tags=(tag,))
                     box = (cx0 + self.px(2), cy0 + self.px(2), cx1 - self.px(2), cy1 - self.px(2))
                     if is_today:
-                        self._blink_bg(*box, tags=(tag,))
+                        self._blink_bg(*box, tags=(tag,), base=t["sel_cell"] if d == self.selected else None)
                     elif sel:
-                        self._round(*box, None, outline=t["accent"], tags=(tag,), ow=1.5)
+                        self._round(*box, t["sel_cell"], tags=(tag,))
                     if is_today:  # 오늘: 모서리가 둥근 네모 배지
                         bw_ = max(self.f_day_b.measure(str(d.day)) + self.px(10), self.px(24))
                         bx, by = cx0 + self.px(3) + bw_ / 2, cy0 + self.px(3) + self.px(11)
@@ -1957,9 +1958,9 @@ class CalendarWidget:
                     c.create_rectangle(cx0, cy0, cx1, cy1, fill=t["bg"], outline="", tags=(tag,))
                     box = (cx0 + self.px(2), cy0 + self.px(2), cx1 - self.px(2), cy1 - self.px(2))
                     if is_today:
-                        self._blink_bg(*box, tags=(tag,))
+                        self._blink_bg(*box, tags=(tag,), base=t["sel_cell"] if d == self.selected else None)
                     elif sel:
-                        self._round(*box, None, outline=t["accent"], tags=(tag,), ow=1.5)
+                        self._round(*box, t["sel_cell"], tags=(tag,))
                     ny = cy0 + ch * 0.40
                     if is_today:
                         side = min(cw - self.px(8), ch * 0.62, self.px(30))
@@ -2909,8 +2910,8 @@ class CalendarWidget:
                 return
             done = el >= pulses * period
             v = 0.0 if done else (1 - math.cos(2 * math.pi * el / period)) / 2
-            col = mix(t["today_cell"], t["today_hi"], round(v * 16) / 16)
-            for it, w, h in self._blink_items:
+            for it, w, h, base in self._blink_items:
+                col = mix(base, t["today_hi"], round(v * 16) / 16)
                 try:
                     self.canvas.itemconfigure(it, image=self._rimg(w, h, self.R, col))
                 except tk.TclError:
