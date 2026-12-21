@@ -1507,6 +1507,13 @@ class CalendarWidget:
         img = self._rimg(x1 - x0, y1 - y0, self.R if r is None else r, fill, outline, ow)
         return c.create_image(round(x0), round(y0), anchor="nw", image=img, tags=tags)
 
+    def _circle(self, cx, cy, r, fill, outline=None, ow=1.2, tags=(), canvas=None, state="normal"):
+        """매끈한 원 (tk 의 oval 은 계단이 생김)."""
+        dd = max(2, int(round(2 * r)))
+        img = self._rimg(dd, dd, dd / 2, fill, outline, ow)
+        return (canvas or self.canvas).create_image(round(cx - dd / 2), round(cy - dd / 2), anchor="nw", image=img,
+                                                    tags=tags, state=state)
+
     def _bar(self, x, y0, y1, color, tags=(), canvas=None):
         """일정 색 강조 막대 (끝이 둥근 막대)."""
         w = max(3, self.px(4))
@@ -1547,18 +1554,14 @@ class CalendarWidget:
                 for x, y in (p[0], p[-1]):
                     d.ellipse((x - lw / 2, y - lw / 2, x + lw / 2, y + lw / 2), fill=color)
         if name == "refresh":
-            # 시계 방향으로 도는 원호 (오른쪽 위가 비어 있음) + 진행 방향을 향한 화살촉
-            rr, a0, a1 = 7.2, 345, 645
-            pts = [(12 + rr * math.cos(math.radians(a)), 12 + rr * math.sin(math.radians(a)))
-                   for a in range(a0, a1 + 1, 5)]
-            line(*pts)
-            ex, ey = pts[-1]
-            tx, ty = -math.sin(math.radians(a1)), math.cos(math.radians(a1))
-            wings = []
-            for sgn in (1, -1):
-                ca, sa = math.cos(math.radians(145 * sgn)), math.sin(math.radians(145 * sgn))
-                wings.append((ex + 4.6 * (tx * ca - ty * sa), ey + 4.6 * (tx * sa + ty * ca)))
-            line(wings[0], (ex, ey), wings[1])
+            # 오른쪽에서 시작해 아래 → 왼쪽 → 위로 도는 원호, 오른쪽 위 모서리에 'ㄱ' 화살촉
+            rr = 7.6
+            pts = [(12 + rr * math.cos(math.radians(a)), 12 + rr * math.sin(math.radians(a))) for a in range(0, 316, 5)]
+            line(*pts, (19.6, 8.6))
+            line((19.6, 4.2), (19.6, 8.6), (15.2, 8.6))
+        elif name == "contrast":  # 불투명도: 반쯤 채운 원
+            d.ellipse((4 * u, 4 * u, 20 * u, 20 * u), outline=color, width=lw)
+            d.pieslice((4 * u, 4 * u, 20 * u, 20 * u), 90, 270, fill=color)
         elif name == "settings":
             pts = []
             for i in range(8):
@@ -1722,17 +1725,13 @@ class CalendarWidget:
         tg = ("opslider",)
         c.create_rectangle(sx0 - self.px(22), y - self.px(10), sx1 + self.px(6), y + self.px(10), fill=t["bg"],
                            outline="", tags=tg)
-        r = self.px(5)
         ix = sx0 - self.px(13)
-        c.create_oval(ix - r, y - r, ix + r, y + r, outline=t["sub"], width=max(1, self.px(1)), tags=tg)
-        c.create_arc(ix - r, y - r, ix + r, y + r, start=90, extent=180, fill=t["sub"], outline="", tags=tg)
+        c.create_image(round(ix), round(y), image=self._line_icon("contrast", t["sub"], self.px(14)), tags=tg)
         lw = max(2, self.px(3))
         c.create_line(sx0, y, sx1, y, fill=t["border"], width=lw, capstyle="round", tags=tg)
         kx = self._op_x(float(self.cfg.get("opacity", 0.97)))
         c.create_line(sx0, y, kx, y, fill=t["accent"], width=lw, capstyle="round", tags=tg + ("opfill",))
-        kr = self.px(5.5)
-        c.create_oval(kx - kr, y - kr, kx + kr, y + kr, fill="#FFFFFF", outline=t["accent"],
-                      width=max(1, self.px(1.5)), tags=tg + ("opknob",))
+        self._circle(kx, y, self.px(6), "#FFFFFF", t["accent"], 1.6, tags=tg + ("opknob",))
         st = "동기화 중…" if self.fetching else self.status
         color = "#E5484D" if st.startswith("⚠") else t["sub"]
         c.create_text(P, y, text=self._fit(st, self.f_tiny, sx0 - self.px(26) - P),
@@ -1751,9 +1750,9 @@ class CalendarWidget:
         if self.canvas is not None and getattr(self, "_op_track", None):
             sx0, sx1, y = self._op_track
             kx = self._op_x(op)
-            kr = self.px(5.5)
+            dd = max(2, int(round(2 * self.px(6))))
             self.canvas.coords("opfill", sx0, y, kx, y)
-            self.canvas.coords("opknob", kx - kr, y - kr, kx + kr, y + kr)
+            self.canvas.coords("opknob", round(kx - dd / 2), round(y - dd / 2))
         if save:
             self._save_cfg()
         dlg = self._settings_dlg
@@ -1829,8 +1828,7 @@ class CalendarWidget:
                         sx = (cx0 + cx1) / 2 - gap * (len(colors) - 1) / 2
                         for j, colr in enumerate(colors):
                             dc = colr if in_month else t["other"]
-                            c.create_oval(sx + j * gap - dr, dy - dr, sx + j * gap + dr, dy + dr,
-                                          fill=dc, outline="", tags=(tag,))
+                            self._circle(sx + j * gap, dy, dr, dc, tags=(tag,))
 
     def _draw_chips(self, evs, d, x0, y0, x1, y1, in_month, tag):
         t, c = self.theme, self.canvas
@@ -1854,8 +1852,7 @@ class CalendarWidget:
             else:
                 cy = y + (rh - self.px(2)) / 2
                 r = self.px(3)
-                c.create_oval(x0 + pad + self.px(2), cy - r, x0 + pad + self.px(2) + 2 * r, cy + r,
-                              fill=colr, outline="", tags=(tag, etag))
+                self._circle(x0 + pad + self.px(2) + r, cy, r, colr, tags=(tag, etag))
                 label = f"{ev.time_label(d)} {ev.title}"
                 tx = x0 + pad + self.px(2) + 2 * r + self.px(3)
                 c.create_text(tx, cy, anchor="w", text=self._fit(label, self.f_tiny, x1 - tx - pad),
@@ -2247,7 +2244,7 @@ class CalendarWidget:
                 col = t["today_bg"]
                 c.create_line(cx0, y, cx1, y, fill=col, width=max(1, self.px(1.5)), state="disabled")
                 r = self.px(3.5)
-                c.create_oval(cx0 - r, y - r, cx0 + r, y + r, fill=col, outline="", state="disabled")
+                self._circle(cx0, y, r, col, state="disabled")
         self._tl = dict(gy0=gy0, gy1=gy1, top=top_h, hour_h=hour_h, scroll=scroll)
 
     def _render_agenda(self, top, foot):
@@ -3282,6 +3279,71 @@ def friendly_error(ex: Exception) -> str:
 # ----------------------------------------------------------------------------
 # 작은 위젯들
 # ----------------------------------------------------------------------------
+def _font_file(*names) -> str | None:
+    dirs = [os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts"),
+            os.path.join(os.environ.get("WINDIR", "C:/Windows"), "Fonts")]
+    for n in names:
+        for dd in dirs:
+            p = os.path.join(dd, n)
+            if os.path.exists(p):
+                return p
+    return None
+
+
+def update_layered(hwnd: int, im, alpha: int = 255) -> None:
+    """RGBA 이미지를 창 모양 그대로 표시 (UpdateLayeredWindow, 픽셀마다 투명도)."""
+    from ctypes import wintypes
+    from PIL import Image, ImageChops
+    w, h = im.size
+    r, g, b, a = im.split()
+    data = Image.merge("RGBA", (ImageChops.multiply(b, a), ImageChops.multiply(g, a),
+                                ImageChops.multiply(r, a), a)).tobytes()  # BGRA, 미리 곱한 알파
+
+    class BIH(ctypes.Structure):
+        _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
+                    ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                    ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+                    ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
+
+    class BLEND(ctypes.Structure):
+        _fields_ = [("BlendOp", ctypes.c_ubyte), ("BlendFlags", ctypes.c_ubyte),
+                    ("SourceConstantAlpha", ctypes.c_ubyte), ("AlphaFormat", ctypes.c_ubyte)]
+
+    u32, g32 = ctypes.windll.user32, ctypes.windll.gdi32
+    vp = ctypes.c_void_p
+    u32.GetDC.restype = vp
+    u32.GetDC.argtypes = [vp]
+    u32.ReleaseDC.argtypes = [vp, vp]
+    g32.CreateCompatibleDC.restype = vp
+    g32.CreateCompatibleDC.argtypes = [vp]
+    g32.CreateDIBSection.restype = vp
+    g32.CreateDIBSection.argtypes = [vp, vp, ctypes.c_uint, ctypes.POINTER(vp), vp, wintypes.DWORD]
+    g32.SelectObject.restype = vp
+    g32.SelectObject.argtypes = [vp, vp]
+    g32.DeleteObject.argtypes = [vp]
+    g32.DeleteDC.argtypes = [vp]
+    u32.UpdateLayeredWindow.argtypes = [vp, vp, vp, vp, vp, vp, wintypes.DWORD, vp, wintypes.DWORD]
+    bih = BIH(ctypes.sizeof(BIH), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+    screen = u32.GetDC(None)
+    mem = g32.CreateCompatibleDC(screen)
+    bits = vp()
+    bmp = g32.CreateDIBSection(mem, ctypes.byref(bih), 0, ctypes.byref(bits), None, 0)
+    try:
+        ctypes.memmove(bits, data, len(data))
+        old = g32.SelectObject(mem, bmp)
+        size, origin = wintypes.SIZE(w, h), wintypes.POINT(0, 0)
+        blend = BLEND(0, 0, alpha, 1)  # AC_SRC_OVER, AC_SRC_ALPHA
+        ok = u32.UpdateLayeredWindow(hwnd, screen, None, ctypes.byref(size), mem, ctypes.byref(origin), 0,
+                                     ctypes.byref(blend), 2)  # ULW_ALPHA
+        g32.SelectObject(mem, old)
+        if not ok:
+            raise OSError("UpdateLayeredWindow failed")
+    finally:
+        g32.DeleteObject(bmp)
+        g32.DeleteDC(mem)
+        u32.ReleaseDC(None, screen)
+
+
 class FloatingButton:
     """항상 위에 떠 있는 작은 버튼. 누르면 위젯을 다른 창 위에 띄우거나 닫음. 끌어서 이동."""
     KEY = "#010203"  # 투명 처리할 배경색
@@ -3298,11 +3360,7 @@ class FloatingButton:
         self.win = w = tk.Toplevel(root)
         w.overrideredirect(True)
         w.attributes("-topmost", True)
-        w.attributes("-alpha", 0.95)
-        try:
-            w.attributes("-transparentcolor", self.KEY)
-        except Exception:
-            pass
+        self.layered = False  # 픽셀 단위 투명 창을 못 쓰면 예전 방식(투명색)으로
         self.c = tk.Canvas(w, width=self.full, height=self.full, bg=self.KEY, highlightthickness=0, bd=0,
                            cursor="hand2")
         self.c.pack()
@@ -3326,9 +3384,25 @@ class FloatingButton:
         self.menu.add_command(label="플로팅 버튼 숨기기", command=self._hide_me)
         self.menu.add_command(label="종료", command=app.quit)
         self._place()
-        self.draw()
         w.update_idletasks()
-        set_toolwindow(ctypes.windll.user32.GetParent(w.winfo_id()))
+        self.hwnd = ctypes.windll.user32.GetParent(w.winfo_id())
+        set_toolwindow(self.hwnd)
+        try:
+            u32 = ctypes.windll.user32
+            u32.GetWindowLongW.restype = ctypes.c_long
+            ex = u32.GetWindowLongW(self.hwnd, -20)
+            u32.SetWindowLongW(self.hwnd, -20, ex | 0x80000)  # WS_EX_LAYERED
+            self.layered = True
+            self.draw()
+        except Exception as ex_:
+            log_error(f"floating layered: {ex_}")
+            self.layered = False
+            w.attributes("-alpha", 0.95)
+            try:
+                w.attributes("-transparentcolor", self.KEY)
+            except Exception:
+                pass
+            self.draw()
 
     def _place(self):
         cfg = self.app.cfg
@@ -3339,6 +3413,54 @@ class FloatingButton:
         self.win.geometry(f"{self.full}x{self.full}+{x}+{y}")
 
     def draw(self):
+        if self.layered:
+            try:
+                return self._draw_layered()
+            except Exception as ex:
+                log_error(f"floating draw: {ex}")
+        return self._draw_tk()
+
+    def _draw_layered(self):
+        """버튼 전체를 4배로 그려 줄인 RGBA 이미지 → 가장자리가 바탕과 매끈하게 섞임."""
+        from PIL import Image, ImageDraw, ImageFont
+        s, k, F, q = self.size, self.k, self.full, 4
+        active = self.app.overlay and self.app._visible()
+        fill = "#02A94C" if (self.hover or active) else "#03C75A"
+        m, r, oy = 2 * k, 13 * k, self.pad
+        im = Image.new("RGBA", (F * q, F * q), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        d.rounded_rectangle((m * q, (oy + m) * q, (s - m) * q, (oy + s - m) * q), radius=r * q, fill=fill)
+        for fx in (0.33, 0.67):
+            d.rounded_rectangle(((s * fx - 1.5 * k) * q, (oy + m + 4 * k) * q, (s * fx + 1.5 * k) * q,
+                                 (oy + m + 10 * k) * q), radius=1.5 * k * q, fill="white")
+        today = date.today()
+        fb = _font_file("Paperlogy-7Bold.ttf", "Paperlogy-6SemiBold.ttf", "malgunbd.ttf")
+        fr = _font_file("Paperlogy-4Regular.ttf", "malgun.ttf")
+        try:
+            f_num = ImageFont.truetype(fb, int(19 * k * q)) if fb else ImageFont.load_default()
+            f_wd = ImageFont.truetype(fr, int(9.5 * k * q)) if fr else ImageFont.load_default()
+        except Exception:
+            f_num = f_wd = ImageFont.load_default()
+        d.text((s / 2 * q, (oy + s * 0.53) * q), str(today.day), font=f_num, fill="white", anchor="mm")
+        d.text((s / 2 * q, (oy + s * 0.80) * q), WEEKDAYS[today.weekday()], font=f_wd, fill="#E6FFEF", anchor="mm")
+        if self.hover:  # 종료 버튼
+            cx, cy, rr = self._close_xy()
+            bw = 1.5 * k
+            d.ellipse(((cx - rr) * q, (cy - rr) * q, (cx + rr) * q, (cy + rr) * q), fill="white")
+            d.ellipse(((cx - rr + bw) * q, (cy - rr + bw) * q, (cx + rr - bw) * q, (cy + rr - bw) * q),
+                      fill="#E5484D" if self.hover_close else "#4A4E55")
+            dd, lw = 3.2 * k, max(q, int(1.7 * k * q))
+            for (ax, ay), (bx, by) in (((cx - dd, cy - dd), (cx + dd, cy + dd)), ((cx - dd, cy + dd), (cx + dd, cy - dd))):
+                d.line((ax * q, ay * q, bx * q, by * q), fill="white", width=lw)
+                for px_, py_ in ((ax, ay), (bx, by)):
+                    d.ellipse((px_ * q - lw / 2, py_ * q - lw / 2, px_ * q + lw / 2, py_ * q + lw / 2), fill="white")
+        elif active:  # 열려 있음 표시
+            x0, y0, x1, y1 = s - m - 11 * k, oy + m + 1 * k, s - m - 3 * k, oy + m + 9 * k
+            d.ellipse((x0 * q, y0 * q, x1 * q, y1 * q), fill=fill)
+            d.ellipse(((x0 + 1.5 * k) * q, (y0 + 1.5 * k) * q, (x1 - 1.5 * k) * q, (y1 - 1.5 * k) * q), fill="white")
+        update_layered(self.hwnd, im.resize((F, F), Image.LANCZOS), 242)
+
+    def _draw_tk(self):
         c, s, k = self.c, self.size, self.k
         c.delete("all")
         active = self.app.overlay and self.app._visible()
