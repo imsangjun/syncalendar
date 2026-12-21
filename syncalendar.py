@@ -31,7 +31,12 @@ APP_TITLE = "Syncalendar"
 LEGACY_NAME = "NaverCalendarWidget"  # 예전 이름: 설정 폴더 · 저장된 비밀번호 · 자동 실행을 이어받음
 DEFAULT_SERVER = "https://caldav.calendar.naver.com/"
 NAVER_CAL_WEB = "https://calendar.naver.com/"
-CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP_NAME)
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+if IS_MAC:
+    CONFIG_DIR = os.path.join(os.path.expanduser("~/Library/Application Support"), APP_NAME)
+else:
+    CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP_NAME)
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 CACHE_PATH = os.path.join(CONFIG_DIR, "cache.json")
 LOG_PATH = os.path.join(CONFIG_DIR, "error.log")
@@ -1037,6 +1042,32 @@ def demo_events(start: date, end: date) -> tuple[list[Event], list[dict]]:
 # ----------------------------------------------------------------------------
 # Windows 도우미
 # ----------------------------------------------------------------------------
+def ui_scale(widget) -> float:
+    """논리 px → 화면 px 배율."""
+    if IS_MAC:
+        return 1.0
+    return widget.winfo_fpixels("1i") / 96.0
+
+
+def hwnd_of(widget) -> int:
+    """Windows 창 핸들 (다른 OS 에서는 0)."""
+    if not IS_WIN:
+        return 0
+    try:
+        return ctypes.windll.user32.GetParent(widget.winfo_id())
+    except Exception:
+        return 0
+
+
+def open_path(path: str) -> None:
+    """파일·폴더를 OS 기본 프로그램으로 열기."""
+    if IS_WIN:
+        os.startfile(path)
+    else:
+        import subprocess
+        subprocess.Popen(["open" if IS_MAC else "xdg-open", path])
+
+
 def enable_dpi_awareness():
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -1086,7 +1117,18 @@ def autostart_command() -> str:
     return f'"{exe}" "{os.path.abspath(__file__)}"'
 
 
+MAC_AGENT = os.path.expanduser("~/Library/LaunchAgents/com.syncalendar.app.plist")
+
+
+def _mac_program() -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable]
+    return [sys.executable, os.path.abspath(__file__)]
+
+
 def is_autostart() -> bool:
+    if IS_MAC:
+        return os.path.exists(MAC_AGENT)
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
@@ -1097,6 +1139,16 @@ def is_autostart() -> bool:
 
 
 def set_autostart(enabled: bool):
+    if IS_MAC:  # 로그인할 때 실행 (LaunchAgent)
+        if enabled:
+            import plistlib
+            os.makedirs(os.path.dirname(MAC_AGENT), exist_ok=True)
+            with open(MAC_AGENT, "wb") as fp:
+                plistlib.dump({"Label": "com.syncalendar.app", "ProgramArguments": _mac_program(),
+                               "RunAtLoad": True}, fp)
+        elif os.path.exists(MAC_AGENT):
+            os.remove(MAC_AGENT)
+        return
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         if enabled:
@@ -1129,7 +1181,7 @@ def make_icon_image(size=64):
 # ----------------------------------------------------------------------------
 # 위젯 UI
 # ----------------------------------------------------------------------------
-FONT_FAMILY = "맑은 고딕"
+FONT_FAMILY = "Apple SD Gothic Neo" if IS_MAC else "맑은 고딕"
 # 페이퍼로지(Paperlogy)는 굵기별로 글꼴 이름이 따로 등록됨
 PAPERLOGY = [("페이퍼로지 4 Regular", "페이퍼로지 6 SemiBold"),
              ("Paperlogy 4 Regular", "Paperlogy 6 SemiBold")]
@@ -1265,9 +1317,12 @@ class CalendarWidget:
         self._place_window()
 
         self.root.update_idletasks()
-        hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
-        set_toolwindow(hwnd)
-        set_rounded_corners(hwnd)
+        if IS_WIN:
+            hwnd = hwnd_of(self.root)
+            set_toolwindow(hwnd)
+            set_rounded_corners(hwnd)
+        if IS_MAC:
+            self._mac_setup()
 
         self.root.after(200, self._poll_queue)
         self.root.after(300, self.refresh)
@@ -1290,7 +1345,7 @@ class CalendarWidget:
         return int(round(v * self.k))
 
     def _setup_metrics(self):
-        dpi = self.root.winfo_fpixels("1i") / 96.0
+        dpi = ui_scale(self.root)
         size = SIZES.get(self.cfg.get("size", "medium"), SIZES["medium"])[1]
         self.k = dpi * size
         _, bw, bh = LAYOUTS[self.layout]
@@ -1345,6 +1400,9 @@ class CalendarWidget:
                                      self.canvas.configure(cursor="") if not self._resizing else None))
         c.bind("<MouseWheel>", self._on_wheel)
         c.bind("<Button-3>", self._popup_menu)
+        if IS_MAC:
+            c.bind("<Button-2>", self._popup_menu)
+            c.bind("<Control-Button-1>", self._popup_menu)
 
     def _size_key(self) -> str:
         lay = self.layout
@@ -2652,6 +2710,8 @@ class CalendarWidget:
             class MONITORINFO(ctypes.Structure):
                 _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT), ("rcWork", RECT),
                             ("dwFlags", ctypes.c_ulong)]
+            if not IS_WIN:
+                raise OSError("not windows")
             u = ctypes.windll.user32
             hwnd = u.GetParent(self.root.winfo_id())
             mon = u.MonitorFromWindow(hwnd, 2)
@@ -2662,7 +2722,10 @@ class CalendarWidget:
             if r.r > r.l and r.b > r.t:
                 return r.l, r.t, r.r - r.l, r.b - r.t
         except Exception as ex:
-            log_error(f"work area: {ex}")
+            if IS_WIN:
+                log_error(f"work area: {ex}")
+        if IS_MAC:  # 위쪽 메뉴 막대 · 아래 Dock 자리를 비움
+            return 0, 28, self.root.winfo_screenwidth(), self.root.winfo_screenheight() - 28 - 80
         return 0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight() - 48
 
     def toggle_full(self):
@@ -3227,8 +3290,11 @@ class CalendarWidget:
     def notify_changes(self, changes, test=False):
         if self.cfg.get("notify_sound", True):
             try:
-                import winsound
-                winsound.MessageBeep(0x40)
+                if IS_WIN:
+                    import winsound
+                    winsound.MessageBeep(0x40)
+                else:
+                    self.root.bell()
             except Exception:
                 pass
         if self.cfg.get("notify_style", "toast") == "windows" and self.tray is not None \
@@ -3313,8 +3379,18 @@ class CalendarWidget:
         except Exception:
             pass
 
+    def _mac_setup(self):
+        """Mac: Dock 아이콘을 누르면 위젯을 다시 띄우고, ⌘Q 로 종료."""
+        try:
+            self.root.createcommand("::tk::mac::ReopenApplication", lambda *a: self.q.put(("call", self.show_overlay)))
+            self.root.createcommand("::tk::mac::Quit", lambda *a: self.quit())
+        except Exception as ex:
+            log_error(f"mac setup: {ex}")
+
     # ---------------- 트레이 ----------------
     def _start_tray(self):
+        if IS_MAC:  # Mac 은 Tk 와 메뉴 막대 아이콘을 함께 돌릴 수 없어 Dock 아이콘으로 대신함
+            return
         try:
             import pystray
         except Exception:
@@ -3346,7 +3422,7 @@ class CalendarWidget:
 
     def minimize(self):
         """위젯을 숨기고 플로팅 버튼(또는 트레이)만 남김."""
-        if self.bubble is None and self.tray is None:
+        if self.bubble is None and self.tray is None and not IS_MAC:  # Mac 은 Dock 아이콘으로 다시 띄움
             messagebox.showinfo(APP_TITLE, "플로팅 버튼을 켜야 최소화할 수 있습니다.", parent=self.root)
             return
         self._hide_tip()
@@ -3493,9 +3569,17 @@ def friendly_error(ex: Exception) -> str:
 # ----------------------------------------------------------------------------
 # 작은 위젯들
 # ----------------------------------------------------------------------------
+MAC_FONT = "AppleSDGothicNeo.ttc"
+
+
 def _font_file(*names) -> str | None:
-    dirs = [os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts"),
-            os.path.join(os.environ.get("WINDIR", "C:/Windows"), "Fonts")]
+    if IS_MAC:
+        dirs = [os.path.expanduser("~/Library/Fonts"), "/Library/Fonts", "/System/Library/Fonts",
+                "/System/Library/Fonts/Supplemental"]
+        names = names + (MAC_FONT,)
+    else:
+        dirs = [os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts"),
+                os.path.join(os.environ.get("WINDIR", "C:/Windows"), "Fonts")]
     for n in names:
         for dd in dirs:
             p = os.path.join(dd, n)
@@ -3565,7 +3649,7 @@ class FloatingButton:
     def __init__(self, app: "CalendarWidget"):
         self.app = app
         root = app.root
-        self.k = root.winfo_fpixels("1i") / 96.0
+        self.k = ui_scale(root)
         self.size = int(round(50 * self.k))
         self.pad = int(round(8 * self.k))  # 위 · 오른쪽 여백: 종료(✕) 표시 자리
         self.full = self.size + self.pad
@@ -3590,6 +3674,9 @@ class FloatingButton:
         self.c.bind("<Leave>", lambda e: self._set_hover(False))
         self.c.bind("<Motion>", self._motion)
         self.c.bind("<Button-3>", self._menu)
+        if IS_MAC:
+            self.c.bind("<Button-2>", self._menu)
+            self.c.bind("<Control-Button-1>", self._menu)
         self.menu = tk.Menu(w, tearoff=0)
         self.menu.add_command(label="위젯 열기/닫기", command=app.toggle_overlay)
         self.menu.add_command(label="새로고침", command=app.manual_refresh)
@@ -3599,7 +3686,19 @@ class FloatingButton:
         self.menu.add_command(label="종료", command=app.quit)
         self._place()
         w.update_idletasks()
-        self.hwnd = ctypes.windll.user32.GetParent(w.winfo_id())
+        self.mac = False
+        self._mac_img = None
+        if IS_MAC:
+            try:
+                w.attributes("-transparent", True)
+                w.configure(bg="systemTransparent")
+                self.c.configure(bg="systemTransparent")
+                self.mac = True
+            except Exception as ex_:
+                log_error(f"floating mac: {ex_}")
+            self.draw()
+            return
+        self.hwnd = hwnd_of(w)
         set_toolwindow(self.hwnd)
         try:
             u32 = ctypes.windll.user32
@@ -3627,7 +3726,7 @@ class FloatingButton:
         self.win.geometry(f"{self.full}x{self.full}+{x}+{y}")
 
     def draw(self):
-        if self.layered:
+        if self.layered or self.mac:
             try:
                 return self._draw_layered()
             except Exception as ex:
@@ -3672,7 +3771,14 @@ class FloatingButton:
             x0, y0, x1, y1 = s - m - 11 * k, oy + m + 1 * k, s - m - 3 * k, oy + m + 9 * k
             d.ellipse((x0 * q, y0 * q, x1 * q, y1 * q), fill=fill)
             d.ellipse(((x0 + 1.5 * k) * q, (y0 + 1.5 * k) * q, (x1 - 1.5 * k) * q, (y1 - 1.5 * k) * q), fill="white")
-        update_layered(self.hwnd, im.resize((F, F), Image.LANCZOS), 242)
+        im = im.resize((F, F), Image.LANCZOS)
+        if self.mac:
+            from PIL import ImageTk
+            self._mac_img = ImageTk.PhotoImage(im, master=self.win)
+            self.c.delete("all")
+            self.c.create_image(0, 0, anchor="nw", image=self._mac_img)
+            return
+        update_layered(self.hwnd, im, 242)
 
     def _draw_tk(self):
         c, s, k = self.c, self.size, self.k
@@ -3966,7 +4072,7 @@ class RoundBtn(tk.Canvas):
 
     def __init__(self, parent, app, text="", cmd=None, *, font, fg, fill, hover=None, outline=None, icon=None,
                  width=None, height=None, padx=12, pady=6, stack=False, anchor="center", r=None):
-        k = app.root.winfo_fpixels("1i") / 96.0
+        k = ui_scale(app.root)
         self.px = lambda v: int(round(v * k))
         self.app, self.text, self.cmd, self.fnt, self.fg = app, text, cmd, font, fg
         self.fill, self.hover, self.outline, self.icon = fill, hover, outline, icon
@@ -4066,7 +4172,7 @@ class SettingsDialog:
         self.hidden_changed = False
         self._imgs: dict = {}
         self.op_scale = None
-        self.k = app.root.winfo_fpixels("1i") / 96.0
+        self.k = ui_scale(app.root)
         self.win = w = tk.Toplevel(app.root)
         w.title(f"{APP_TITLE} - 설정")
         w.resizable(False, False)
@@ -4118,11 +4224,12 @@ class SettingsDialog:
     @staticmethod
     def _pil_font(size):
         from PIL import ImageFont
-        for name in ("segoeuib.ttf", "arialbd.ttf", "malgunbd.ttf"):
+        f = _font_file("segoeuib.ttf", "arialbd.ttf", "malgunbd.ttf", "Arial Bold.ttf")
+        if f:
             try:
-                return ImageFont.truetype(os.path.join(os.environ.get("WINDIR", "C:/Windows"), "Fonts", name), size)
+                return ImageFont.truetype(f, size)
             except Exception:
-                continue
+                pass
         return ImageFont.load_default()
 
     def icon(self, kind: str, size: int):
@@ -4800,7 +4907,7 @@ class SettingsDialog:
                                  "Windows 자격 증명 관리자에 암호화해서 저장합니다. 설정 파일에는 들어가지 않아요.",
                                  first=True)
         right = self.setting_row(c, "설정 폴더", "설정·캐시·오류 기록이 있는 폴더")
-        self.btn(right, "폴더 열기", lambda: os.startfile(CONFIG_DIR)).pack()
+        self.btn(right, "폴더 열기", lambda: open_path(CONFIG_DIR)).pack()
         right = self.setting_row(c, "오류 기록", "연결이 안 될 때 원인을 확인할 수 있어요")
         self.btn(right, "기록 열기", self._open_log).pack()
         right = self.setting_row(c, "웹 캘린더")
@@ -4808,7 +4915,7 @@ class SettingsDialog:
 
     def _open_log(self):
         if os.path.exists(LOG_PATH):
-            os.startfile(LOG_PATH)
+            open_path(LOG_PATH)
         else:
             messagebox.showinfo(APP_TITLE, "아직 오류 기록이 없습니다.", parent=self.win)
 
@@ -4845,7 +4952,7 @@ class UIKit(SettingsDialog):
 
     def __init__(self, app: CalendarWidget, win):
         self.app, self.win = app, win
-        self.k = app.root.winfo_fpixels("1i") / 96.0
+        self.k = ui_scale(app.root)
         self._imgs: dict = {}
         self._corners: list = []
 
@@ -5765,8 +5872,23 @@ def center(win: tk.Toplevel, ref: tk.Misc):
     win.geometry(f"+{x}+{y}")
 
 
+_LOCK = None
+
+
 def single_instance() -> bool:
-    """중복 실행 방지 (Windows 뮤텍스)."""
+    """중복 실행 방지 (Windows 뮤텍스 / Mac 잠금 파일)."""
+    if not IS_WIN:
+        global _LOCK
+        try:
+            import fcntl
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            _LOCK = open(os.path.join(CONFIG_DIR, ".lock"), "w")
+            fcntl.flock(_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+        except Exception:
+            return True
     try:
         kernel32 = ctypes.windll.kernel32
         kernel32.CreateMutexW(None, False, f"Local\\{APP_NAME}Mutex")

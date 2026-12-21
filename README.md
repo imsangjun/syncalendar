@@ -1,6 +1,6 @@
 # Syncalendar
 
-네이버 · Google · iCloud · iCal 캘린더의 일정을 한데 모아 바탕화면에 작은 달력 + 일정 목록으로 띄워 주는 Windows 위젯입니다.
+네이버 · Google · iCloud · iCal 캘린더의 일정을 한데 모아 바탕화면에 작은 달력 + 일정 목록으로 띄워 주는 위젯입니다. Windows 와 Mac 에서 쓸 수 있습니다.
 
 | 연결 방식 | 보기 | 일정 추가 | 필요한 것 |
 |---|---|---|---|
@@ -126,6 +126,22 @@ Google 은 외부 프로그램에 비밀번호 로그인을 허용하지 않아�
 
 보기만 하면 되면 더 간단한 방법: Google 캘린더 웹 → 설정 → 내 캘린더 선택 → 캘린더 통합 →
 **iCal 형식의 비공개 주소**를 복사해 위젯의 "＋ iCal 주소"에 붙여넣기 (일정 추가는 안 됨).
+
+## Mac 에서 쓰기
+
+Mac 용 앱(`Syncalendar.app`)도 있습니다. 화면과 기능은 Windows 와 같고, 다른 점은 아래와 같습니다.
+
+- **받기**: GitHub 저장소의 Actions → "Build macOS app" → 최근 실행 → Artifacts 에서
+  `Syncalendar-mac-arm64` (M1 이후 Mac) 또는 `Syncalendar-mac-x86_64` (Intel Mac) 을 내려받아 압축을 풀고
+  `Syncalendar.app` 을 응용 프로그램 폴더로 옮깁니다.
+- **처음 열 때**: 서명되지 않은 앱이라 그냥 열면 막힙니다. `Syncalendar.app` 을 Control-클릭 → 열기 → 열기.
+  (그래도 막히면 시스템 설정 → 개인정보 보호 및 보안 → "그래도 열기")
+- 트레이 아이콘 대신 **Dock 아이콘**: 위젯을 숨긴 뒤 Dock 아이콘을 누르면 다시 나타납니다. 종료는 ⌘Q.
+- 오른쪽 클릭은 두 손가락 클릭 또는 Control-클릭.
+- 비밀번호·토큰은 **키체인**에, 설정은 `~/Library/Application Support/Syncalendar/` 에 저장됩니다.
+- 로그인할 때 자동 실행: 설정 → 일반의 자동 실행 (LaunchAgent 로 등록)
+- 글꼴: 페이퍼로지가 설치돼 있으면 쓰고, 없으면 Apple SD 산돌고딕 Neo.
+- 직접 빌드: Mac 에서 `bash build_mac.sh` → `dist/Syncalendar.app`
 
 ## 사용법
 

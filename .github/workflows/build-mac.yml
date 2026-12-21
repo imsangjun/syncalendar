@@ -1,0 +1,52 @@
+name: Build macOS app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - syncalendar.py
+      - build_mac.sh
+      - requirements.txt
+      - tools/mac_smoke.py
+      - .github/workflows/build-mac.yml
+
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14        # Apple Silicon (M1~)
+            arch: arm64
+          - runner: macos-13        # Intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build
+        run: bash build_mac.sh
+      - name: Smoke test (source)
+        run: |
+          . .venv-mac/bin/activate
+          python tools/mac_smoke.py smoke
+      - name: Smoke test (app launches)
+        run: |
+          dist/Syncalendar.app/Contents/MacOS/Syncalendar --demo &
+          pid=$!
+          sleep 12
+          if ! kill -0 $pid 2>/dev/null; then echo "::error title=app::Syncalendar.app exited early"; exit 1; fi
+          screencapture -x smoke/app_running.png || true
+          kill $pid
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Syncalendar-mac-${{ matrix.arch }}
+          path: dist/Syncalendar-mac.zip
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.arch }}
+          path: smoke/
