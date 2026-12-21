@@ -1116,6 +1116,8 @@ LAYOUTS = {
     "agenda": ("일정 목록", 290, 472),
 }
 SIZES = {"small": ("작게", 0.85), "medium": ("보통", 1.0), "large": ("크게", 1.2)}
+EDGE_CURSORS = {"n": "size_ns", "s": "size_ns", "e": "size_we", "w": "size_we",
+                "nw": "size_nw_se", "se": "size_nw_se", "ne": "size_ne_sw", "sw": "size_ne_sw"}
 RADIUS = 7  # 버튼 · 색 막대 · 칩 · 배지 · 카드 모서리 곡률 (논리 px, 모두 같은 값)
 DAY_CLICK = {"bottom": "아래에 그날 일정 표시", "page": "날짜 페이지로 넘어가기", "window": "새 창으로 열기"}
 
@@ -1187,6 +1189,8 @@ class CalendarWidget:
         self._nbase = None                    # 변경 알림 비교 기준 (마지막 동기화 결과)
         self._own_adds: set = set()           # 위젯에서 직접 추가한 일정은 알리지 않음
         self._own_edits: set = set()          # 위젯에서 직접 고치거나 지운 일정도 알리지 않음
+        self._resizing = None                 # 창 가장자리를 끌어 크기 조절 중
+        self._rs_job = None
         self.q: queue.Queue = queue.Queue()
         self.tray = None
         self.canvas = None
@@ -1265,6 +1269,9 @@ class CalendarWidget:
             # 아래 '그날 일정' 칸만큼 키움 (화면보다 커지지 않게)
             room = self.root.winfo_screenheight() - self.H - self.px(70)
             self.H += max(0, min(self.px(130), room))
+        cs = (self.cfg.get("custom_sizes") or {}).get(self._size_key())
+        if cs and not self.full:  # 가장자리를 끌어 바꾼 크기 (글자 크기 설정에 맞춰 함께 커지고 작아짐)
+            self.W, self.H = self.px(cs[0]), self.px(cs[1])
 
         def f(n, bold=False):
             return tkfont.Font(root=self.root, family=bfam if bold else reg, size=-max(8, self.px(n)),
@@ -1282,6 +1289,7 @@ class CalendarWidget:
         self.f_seg = f(11)
         self.f_seg_b = f(11, True)
         self.f_num = f(17, True)
+        self.f_now = f(9.5, True)
 
     # ---------------- 기본 구성 ----------------
     def _build(self):
@@ -1298,9 +1306,37 @@ class CalendarWidget:
         c.bind("<ButtonRelease-1>", self._on_release)
         c.bind("<Double-Button-1>", self._on_double)
         c.bind("<Motion>", self._on_motion)
-        c.bind("<Leave>", lambda e: (self._set_hover(None), self._hide_tip()))
+        c.bind("<Leave>", lambda e: (self._set_hover(None), self._hide_tip(), self._hl(self.canvas, None),
+                                     self.canvas.configure(cursor="") if not self._resizing else None))
         c.bind("<MouseWheel>", self._on_wheel)
         c.bind("<Button-3>", self._popup_menu)
+
+    def _size_key(self) -> str:
+        lay = self.layout
+        return lay + ("|panel" if lay == "month" and self.cfg.get("day_click", "bottom") == "bottom" else "")
+
+    def reset_size(self):
+        (self.cfg.get("custom_sizes") or {}).pop(self._size_key(), None)
+        self._save_cfg()
+        self._rebuild()
+
+    def _edge_at(self, x, y):
+        """창 가장자리(크기 조절 자리)인지: n s e w nw ne sw se 또는 None"""
+        if self.full or self.canvas is None:
+            return None
+        W, H = self.canvas.winfo_width(), self.canvas.winfo_height()
+        z, zc = self.px(6), self.px(14)
+        v = "n" if y < z else "s" if y >= H - z else ""
+        h = "w" if x < z else "e" if x >= W - z else ""
+        if v and not h:
+            h = "w" if x < zc else "e" if x >= W - zc else ""
+        elif h and not v:
+            v = "n" if y < zc else "s" if y >= H - zc else ""
+        return (v + h) or None
+
+    def _rs_render(self):
+        self._rs_job = None
+        self.render()
 
     def _geom(self) -> str:
         if self.full and self._full_geom:
@@ -1340,6 +1376,8 @@ class CalendarWidget:
         for key, (label, _) in SIZES.items():
             m_size.add_radiobutton(label=label, value=key, variable=self.var_size,
                                    command=lambda k=key: self.set_view(size=k))
+        m_size.add_separator()
+        m_size.add_command(label="창 크기 원래대로 (가장자리를 끌어 바꾼 크기 지우기)", command=self.reset_size)
         self.var_click = tk.StringVar(value=self.cfg.get("day_click", "bottom"))
         m_click = tk.Menu(self.menu, tearoff=0)
         for key, label in DAY_CLICK.items():
@@ -1455,6 +1493,14 @@ class CalendarWidget:
     def _week_start(self, d: date) -> date:
         return d - timedelta(days=(d.weekday() + 1) % 7)  # 일요일 시작
 
+    def week_of_month(self, ws: date) -> tuple[int, int, int]:
+        """주의 가운데 날이 속한 달 기준 몇째 주 (그 달의 날이 더 많은 쪽 달에 속함)."""
+        mid = ws + timedelta(days=3)
+        fws = self._week_start(mid.replace(day=1))
+        if (fws + timedelta(days=3)).month != mid.month:
+            fws += timedelta(days=7)
+        return mid.year, mid.month, (ws - fws).days // 7 + 1
+
     def _view_titles(self) -> list[str]:
         """긴 제목부터 짧은 제목 순 (자리에 맞는 것을 씀)."""
         if self.view == "day":
@@ -1463,13 +1509,8 @@ class CalendarWidget:
             return [f"{d.year}년 {d.month}월 {d.day}일 ({wd})", f"{d.month}월 {d.day}일 ({wd})",
                     f"{d.month}/{d.day} ({wd})"]
         if self.view == "week":
-            s = self._week_start(self.selected)
-            e = s + timedelta(days=6)
-            if s.month == e.month:
-                return [f"{s.year}년 {s.month}월 {s.day}–{e.day}일", f"{s.month}월 {s.day}–{e.day}일",
-                        f"{s.month}/{s.day}–{e.day}"]
-            return [f"{s.month}월 {s.day}일 – {e.month}월 {e.day}일", f"{s.month}/{s.day} – {e.month}/{e.day}",
-                    f"{s.month}/{s.day}–{e.day}"]
+            y, m, n = self.week_of_month(self._week_start(self.selected))
+            return [f"{y}년 {m}월 {n}주차", f"{m}월 {n}주차", f"{n}주차"]
         return [f"{self.view_year}년 {self.view_month}월", f"{self.view_year % 100}년 {self.view_month}월",
                 f"{self.view_month}월"]
 
@@ -1513,6 +1554,47 @@ class CalendarWidget:
         img = self._rimg(dd, dd, dd / 2, fill, outline, ow)
         return (canvas or self.canvas).create_image(round(cx - dd / 2), round(cy - dd / 2), anchor="nw", image=img,
                                                     tags=tags, state=state)
+
+    def _tint_img(self, w, h, r, rgba):
+        key = ("tint", w, h, round(r, 1), rgba)
+        img = self._img_cache.get(key)
+        if img is None:
+            from PIL import Image, ImageDraw, ImageTk
+            s = 4
+            im = Image.new("RGBA", (w * s, h * s), rgba[:3] + (0,))
+            ImageDraw.Draw(im).rounded_rectangle((0, 0, w * s - 1, h * s - 1), radius=r * s, fill=rgba)
+            img = ImageTk.PhotoImage(im.resize((w, h), Image.LANCZOS), master=self.root)
+            self._img_cache[key] = img
+        return img
+
+    def _hl(self, c, key):
+        """마우스가 올라간 일정 위에 반투명 둥근 막(살짝 어둡게) — 어디를 누르는지 보이게."""
+        if getattr(c, "_hl_key", None) == key and (key is None or c.find_withtag("evhl")):
+            return
+        c.delete("evhl")
+        c._hl_key = key
+        if not key:
+            return
+        bb = c.bbox(key)
+        if not bb:
+            return
+        # 일정 블록·칩 이미지가 있으면 그 모양에 꼭 맞게, 글자만 있는 줄이면 약간 여유를 둠
+        shape = None
+        for it in c.find_withtag(key):
+            if c.type(it) == "image":
+                b2 = c.bbox(it)
+                if b2 and (shape is None or (b2[2] - b2[0]) * (b2[3] - b2[1]) > (shape[2] - shape[0]) * (shape[3] - shape[1])):
+                    shape = b2
+        if shape and (shape[2] - shape[0]) * (shape[3] - shape[1]) >= 0.5 * (bb[2] - bb[0]) * (bb[3] - bb[1]):
+            x0, y0, x1, y1 = shape[0] + 1, shape[1] + 1, shape[2] - 1, shape[3] - 1
+        else:
+            x0, y0, x1, y1 = bb[0] - self.px(4), bb[1] - self.px(1), bb[2] + self.px(4), bb[3] + self.px(1)
+        w, h = int(x1 - x0), int(y1 - y0)
+        if w < 4 or h < 4:
+            return
+        dark = self.cfg.get("theme") == "dark"
+        img = self._tint_img(w, h, min(self.R, h / 2), (255, 255, 255, 26) if dark else (0, 0, 0, 20))
+        c.create_image(int(x0), int(y0), anchor="nw", image=img, tags=("evhl",), state="disabled")
 
     def _bar(self, x, y0, y1, color, tags=(), canvas=None):
         """일정 색 강조 막대 (끝이 둥근 막대)."""
@@ -1987,7 +2069,7 @@ class CalendarWidget:
 
     def _render_standard(self, top, foot):
         t, c, P = self.theme, self.canvas, self.px(12)
-        gy1 = top + self.px(244)
+        gy1 = top + max(self.px(150), round((foot - top) * 0.58))
         self._draw_grid(self.px(8), top + self.px(2), self.W - self.px(8), gy1, chips=False)
         c.create_line(P, gy1 + self.px(8), self.W - P, gy1 + self.px(8), fill=t["line"])
         ty = gy1 + self.px(24)
@@ -2085,7 +2167,7 @@ class CalendarWidget:
         one = len(days) == 1
         narrow = not one and (x1 - x0) < self.px(600)
         f_ev = self.f_tiny if narrow else self.f_small
-        gw = self.f_tiny.measure("24시") + self.px(8)
+        gw = max(self.f_tiny.measure("24시"), self.f_now.measure("now") + self.px(10)) + self.px(6)
         gx = x0 + gw
         cw = (x1 - gx) / len(days)
         key = (self.view, days[0])
@@ -2169,9 +2251,16 @@ class CalendarWidget:
         for d, (cx0, cx1) in zip(days, cols):
             tags = (f"day:{d.isoformat()}", "pagebody") if one else (f"day:{d.isoformat()}",)
             c.create_rectangle(cx0, gy0, cx1, gy1, fill=t["bg"], outline="", tags=tags)
+        now_y = None
+        if self.today in days:
+            _n = datetime.now()
+            if top_h <= _n.hour + _n.minute / 60 <= bot_h:
+                now_y = yof(_n.hour + _n.minute / 60)
         for h in range(math.ceil(top_h), int(bot_h) + 1):
             y = yof(h)
             c.create_line(gx, y, x1, y, fill=t["line"], state="disabled")
+            if now_y is not None and abs(y - now_y) < self.px(10):
+                continue  # now 표시와 겹치는 시각 글자는 생략
             if gy0 + self.px(4) <= y <= gy1 - self.px(4):
                 c.create_text(gx - self.px(5), y, anchor="e", text=f"{h}시", font=self.f_tiny, fill=t["sub"],
                               state="disabled")
@@ -2242,9 +2331,16 @@ class CalendarWidget:
                 cx0, cx1 = cols[days.index(self.today)]
                 y = yof(nh)
                 col = t["today_bg"]
+                if not one:  # 다른 날 칸에는 옅은 선으로 이어 줌
+                    c.create_line(gx, y, x1, y, fill=mix(col, t["bg"], 0.7), width=1, state="disabled")
                 c.create_line(cx0, y, cx1, y, fill=col, width=max(1, self.px(1.5)), state="disabled")
-                r = self.px(3.5)
-                self._circle(cx0, y, r, col, state="disabled")
+                if not one:
+                    self._circle(cx0, y, self.px(3.5), col, state="disabled")
+                ph = self.px(15)
+                pw = self.f_now.measure("now") + self.px(10)
+                px0 = gx - pw - self.px(1)
+                self._round(px0, y - ph / 2, px0 + pw, y + ph / 2, col, r=ph / 2)
+                c.create_text(px0 + pw / 2, y, text="now", font=self.f_now, fill=t["today_fg"], state="disabled")
         self._tl = dict(gy0=gy0, gy1=gy1, top=top_h, hour_h=hour_h, scroll=scroll)
 
     def _render_agenda(self, top, foot):
@@ -2300,6 +2396,14 @@ class CalendarWidget:
         return self.canvas.gettags(items[0]) if items else ()
 
     def _on_press(self, e):
+        edge = self._edge_at(e.x, e.y)
+        if edge:
+            self._hide_tip()
+            self._resizing = dict(edge=edge, x=e.x_root, y=e.y_root, wx=self.root.winfo_x(),
+                                  wy=self.root.winfo_y(), W=self.W, H=self.H)
+            self._dragging = self._sliding = False
+            self._press_tags = ("resize",)
+            return
         tags = self._tags_at()
         self._hide_tip()
         self._moved = False
@@ -2316,6 +2420,27 @@ class CalendarWidget:
             self._px0, self._py0 = e.x_root, e.y_root
 
     def _on_drag(self, e):
+        rs = self._resizing
+        if rs:
+            dx, dy, ed = e.x_root - rs["x"], e.y_root - rs["y"], rs["edge"]
+            W, H, x, y = rs["W"], rs["H"], rs["wx"], rs["wy"]
+            mw, mh = self.px(230), self.px(260)
+            if "e" in ed:
+                W = max(mw, rs["W"] + dx)
+            if "w" in ed:
+                W = max(mw, rs["W"] - dx)
+                x = rs["wx"] + rs["W"] - W
+            if "s" in ed:
+                H = max(mh, rs["H"] + dy)
+            if "n" in ed:
+                H = max(mh, rs["H"] - dy)
+                y = rs["wy"] + rs["H"] - H
+            self.W, self.H = int(W), int(H)
+            self.root.geometry(f"{self.W}x{self.H}+{int(x)}+{int(y)}")
+            self.canvas.configure(width=self.W, height=self.H)
+            if not self._rs_job:
+                self._rs_job = self.root.after(16, self._rs_render)
+            return
         if self._sliding:
             self._slide_to(e.x)
             return
@@ -2327,6 +2452,15 @@ class CalendarWidget:
             self.root.geometry(f"+{e.x_root - self._dx}+{e.y_root - self._dy}")
 
     def _on_release(self, e):
+        if self._resizing:
+            self._resizing = None
+            cs = self.cfg.get("custom_sizes") or {}
+            cs[self._size_key()] = [round(self.W / self.k, 1), round(self.H / self.k, 1)]
+            self.cfg["custom_sizes"] = cs
+            self.cfg["x"], self.cfg["y"] = self.root.winfo_x(), self.root.winfo_y()
+            self._save_cfg()
+            self.render()
+            return
         if self._sliding:
             self._sliding = False
             self._save_cfg()
@@ -2538,12 +2672,22 @@ class CalendarWidget:
         self.refresh()
 
     def _on_motion(self, e):
-        if self._dragging or getattr(self, "_sliding", False):
+        if self._dragging or getattr(self, "_sliding", False) or self._resizing:
+            return
+        edge = self._edge_at(e.x, e.y)
+        if edge:
+            self.canvas.configure(cursor=EDGE_CURSORS[edge])
+            self._set_hover(None)
+            self._hl(self.canvas, None)
+            self._hide_tip()
+            self._tip_key = None
             return
         tags = self._tags_at()
         btn = next((tg[4:] for tg in tags if tg.startswith("btn:")), None)
         self._set_hover(btn)
-        self.canvas.configure(cursor="hand2" if (btn or "opslider" in tags) else "")
+        evk = next((tg for tg in tags if tg.startswith("ev:")), None)
+        self._hl(self.canvas, evk)
+        self.canvas.configure(cursor="hand2" if (btn or evk or "opslider" in tags) else "")
         key = next((tg for tg in tags if tg.startswith("ev:")), None)
         if key is None and btn:
             key = "btn:" + btn
@@ -5435,6 +5579,7 @@ class DayWindow:
         c.bind("<Double-Button-1>", self._double)
         c.bind("<MouseWheel>", self._wheel)
         c.bind("<Motion>", self._motion)
+        c.bind("<Leave>", lambda e: self.app._hl(self.c, None))
         w.bind("<Escape>", lambda e: self.close())
         w.bind("<Left>", lambda e: self.set_day(self.d - timedelta(days=1)))
         w.bind("<Right>", lambda e: self.set_day(self.d + timedelta(days=1)))
@@ -5513,7 +5658,10 @@ class DayWindow:
         return self.c.gettags(items[0]) if items else ()
 
     def _motion(self, e):
-        self.c.configure(cursor="hand2" if any(t.startswith("btn:") for t in self._tags()) else "")
+        tags = self._tags()
+        key = next((t for t in tags if t.startswith("wev:")), None)
+        self.app._hl(self.c, key)
+        self.c.configure(cursor="hand2" if (key or any(t.startswith("btn:") for t in tags)) else "")
 
     def _click(self, e):
         for tg in self._tags():
