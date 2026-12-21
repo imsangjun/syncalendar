@@ -129,19 +129,67 @@ Google 은 외부 프로그램에 비밀번호 로그인을 허용하지 않아�
 
 ## Mac 에서 쓰기
 
-Mac 용 앱(`Syncalendar.app`)도 있습니다. 화면과 기능은 Windows 와 같고, 다른 점은 아래와 같습니다.
+화면과 기능은 Windows 와 같습니다. 다른 점:
 
-- **받기**: GitHub 저장소의 Actions → "Build macOS app" → 최근 실행 → Artifacts 에서
-  `Syncalendar-mac-arm64` (M1 이후 Mac) 또는 `Syncalendar-mac-x86_64` (Intel Mac) 을 내려받아 압축을 풀고
-  `Syncalendar.app` 을 응용 프로그램 폴더로 옮깁니다.
-- **처음 열 때**: 서명되지 않은 앱이라 그냥 열면 막힙니다. `Syncalendar.app` 을 Control-클릭 → 열기 → 열기.
-  (그래도 막히면 시스템 설정 → 개인정보 보호 및 보안 → "그래도 열기")
 - 트레이 아이콘 대신 **Dock 아이콘**: 위젯을 숨긴 뒤 Dock 아이콘을 누르면 다시 나타납니다. 종료는 ⌘Q.
 - 오른쪽 클릭은 두 손가락 클릭 또는 Control-클릭.
-- 비밀번호·토큰은 **키체인**에, 설정은 `~/Library/Application Support/Syncalendar/` 에 저장됩니다.
+- 비밀번호·토큰은 **키체인**, 설정은 `~/Library/Application Support/Syncalendar/` 에 저장됩니다.
 - 로그인할 때 자동 실행: 설정 → 일반의 자동 실행 (LaunchAgent 로 등록)
 - 글꼴: 페이퍼로지가 설치돼 있으면 쓰고, 없으면 Apple SD 산돌고딕 Neo.
-- 직접 빌드: Mac 에서 `bash build_mac.sh` → `dist/Syncalendar.app`
+
+### Mac 에서 테스트하기
+
+**준비** (처음 한 번)
+
+1. Python 3.12 설치: <https://www.python.org/downloads/macos/> 의 설치 파일 (Tk 가 같이 들어 있음).
+   Homebrew 를 쓴다면 `brew install python@3.12 python-tk@3.12`.
+2. 터미널에서 저장소 받기:
+   ```bash
+   git clone https://github.com/imsangjun/syncalendar.git
+   cd syncalendar
+   ```
+
+**1단계 — 소스로 바로 실행** (빌드 없이 빠르게 확인)
+
+```bash
+python3 -m venv .venv-mac
+source .venv-mac/bin/activate
+pip install -r requirements.txt
+python syncalendar.py --demo     # 가짜 일정으로 화면만 확인 (계정 연결 없음)
+python syncalendar.py            # 실제 계정 연결해서 사용
+```
+
+**2단계 — 앱으로 빌드해서 실행**
+
+```bash
+bash build_mac.sh                # dist/Syncalendar.app 생성 (몇 분 걸림)
+open dist/Syncalendar.app
+```
+
+서명되지 않은 앱이라 막히면 Finder 에서 `Syncalendar.app` 을 Control-클릭 → 열기 → 열기.
+(그래도 막히면 시스템 설정 → 개인정보 보호 및 보안 → "그래도 열기")
+
+**확인할 것**
+
+| 항목 | 확인 방법 |
+|---|---|
+| 위젯 표시 | 창이 뜨고, 일·주·월 보기와 날짜 이동이 되는지 |
+| 레이아웃·크기 | 오른쪽 클릭(두 손가락) 메뉴 → 레이아웃 바꾸기, 창 가장자리를 끌어 크기 조절 |
+| 플로팅 버튼 | 배경이 투명한지(초록 버튼만 보이는지), 누르면 위젯이 뜨고 닫히는지, 마우스를 올리면 ✕ |
+| 숨기기 · Dock | 최소화(−) 후 Dock 아이콘을 누르면 다시 나오는지, ⌘Q 로 종료되는지 |
+| 계정 연결 | 설정 → 계정에서 네이버 · Google 연결 후 일정이 보이는지 |
+| 일정 추가 · 수정 · 삭제 | 테스트용 일정으로 해 보고, 휴대폰 캘린더 앱에도 반영되는지 |
+| 알림 | 다른 기기에서 일정을 바꾼 뒤 새로고침 → 오른쪽 아래 알림이 뜨는지 |
+| 한글 입력 | 일정 추가 창에서 한글 제목 입력이 잘 되는지 |
+| 화면 선명도 | 글자와 둥근 모서리가 흐리거나 깨져 보이지 않는지 |
+
+**문제가 있으면 알려 줄 것**
+
+- 화면 캡처 (⌘⇧4)
+- 1단계로 실행했다면 터미널에 나온 오류 메시지
+- 오류 기록: `~/Library/Application Support/Syncalendar/error.log`
+  (Finder → 이동 → 폴더로 이동 → 위 경로 붙여넣기)
+- Mac 종류 (Apple 메뉴 → 이 Mac에 관하여: 칩 이름과 macOS 버전)
 
 ## 사용법
 

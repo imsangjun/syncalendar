@@ -1,15 +1,8 @@
 name: Build macOS app
 
+# 자동 실행은 꺼 둠. 필요할 때 Actions 탭 → Build macOS app → Run workflow 로 직접 실행
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - syncalendar.py
-      - build_mac.sh
-      - requirements.txt
-      - tools/mac_smoke.py
-      - .github/workflows/build-mac.yml
 
 jobs:
   mac:
