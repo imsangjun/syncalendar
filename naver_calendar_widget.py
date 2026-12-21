@@ -163,6 +163,9 @@ class Event:
     read_only: bool = False
     account: str = ""       # 계정 id
     uid: str = ""           # 서비스의 일정 id (변경 알림 비교용)
+    href: str = ""          # CalDAV: 일정 파일 주소 (수정 · 삭제용)
+    eid: str = ""           # Google: 이 일정(회차)의 id (수정 · 삭제용)
+    recurring: bool = False  # 반복 일정
 
     @property
     def start_dt(self) -> datetime:
@@ -370,7 +373,7 @@ class NaverCalDAV:
         dt = datetime.combine(d, time.min).replace(tzinfo=local_tz()).astimezone(timezone.utc)
         return dt.strftime("%Y%m%dT%H%M%SZ")
 
-    def _calendar_data(self, cal_url: str, start: date, end: date) -> list[str]:
+    def _calendar_data(self, cal_url: str, start: date, end: date) -> list[tuple[str, str]]:
         import xml.etree.ElementTree as ET
         from xml.sax.saxutils import escape
         body = XML_QUERY.format(start=self._utc(start), end=self._utc(end))
@@ -380,16 +383,17 @@ class NaverCalDAV:
             href = self._find_href(resp, "d:href")
             cd = resp.find(".//c:calendar-data", DAV_NS)
             if cd is not None and cd.text and cd.text.strip():
-                datas.append(cd.text)
+                datas.append((href or "", cd.text))
             elif href and not href.endswith("/"):
                 missing.append(href)
         # calendar-data 를 주지 않는 서버면 multiget 으로 다시 받아옴
         for i in range(0, len(missing), 40):
             hrefs = "".join(f"<D:href>{escape(h)}</D:href>" for h in missing[i:i + 40])
             r2 = ET.fromstring(self._request("REPORT", cal_url, XML_MULTIGET.format(hrefs=hrefs), 1))
-            for cd in r2.findall(".//c:calendar-data", DAV_NS):
-                if cd.text and cd.text.strip():
-                    datas.append(cd.text)
+            for resp in r2.findall("d:response", DAV_NS):
+                cd = resp.find(".//c:calendar-data", DAV_NS)
+                if cd is not None and cd.text and cd.text.strip():
+                    datas.append((self._find_href(resp, "d:href") or "", cd.text))
         return datas
 
     def fetch_events(self, start: date, end: date, hidden: set[str],
@@ -412,12 +416,15 @@ class NaverCalDAV:
                     raise
                 log_error(f"query {c['name']}: {ex}")
                 continue
-            for data in datas:
+            for href, data in datas:
                 try:
                     ical = icalendar.Calendar.from_ical(data)
+                    rec = any(v.get("RRULE") is not None or v.get("RDATE") is not None
+                              or v.get("RECURRENCE-ID") is not None for v in ical.walk("VEVENT"))
                     for comp in recurring_ical_events.of(ical).between(s_dt, e_dt):
                         ev = self._to_event(comp, c["name"], c["url"], color)
                         if ev:
+                            ev.href, ev.recurring = href, rec
                             events.append(ev)
                 except Exception as ex:
                     log_error(f"parse event: {ex}")
@@ -428,8 +435,18 @@ class NaverCalDAV:
     def _to_event(comp, cal_name, cal_url, color) -> Event | None:
         return ical_to_event(comp, cal_name, cal_url, color)
 
+    @staticmethod
+    def _set_times(comp, start, end, all_day: bool):
+        if all_day:
+            comp.add("dtstart", start)
+            comp.add("dtend", end)
+        else:
+            # 로컬 시간을 UTC로 변환해 저장 (VTIMEZONE 없이도 모든 서버가 이해함)
+            comp.add("dtstart", start.replace(tzinfo=local_tz()).astimezone(timezone.utc))
+            comp.add("dtend", end.replace(tzinfo=local_tz()).astimezone(timezone.utc))
+
     def add_event(self, cal_url: str, title: str, start: datetime | date,
-                  end: datetime | date, all_day: bool, location: str = "") -> None:
+                  end: datetime | date, all_day: bool, location: str = "", description: str = "") -> None:
         import icalendar
         uid = f"{uuid.uuid4()}"
         cal = icalendar.Calendar()
@@ -441,17 +458,49 @@ class NaverCalDAV:
         ev.add("summary", title)
         if location:
             ev.add("location", location)
-        if all_day:
-            ev.add("dtstart", start)
-            ev.add("dtend", end)
-        else:
-            # 로컬 시간을 UTC로 변환해 저장 (VTIMEZONE 없이도 모든 서버가 이해함)
-            ev.add("dtstart", start.replace(tzinfo=local_tz()).astimezone(timezone.utc))
-            ev.add("dtend", end.replace(tzinfo=local_tz()).astimezone(timezone.utc))
+        if description:
+            ev.add("description", description)
+        self._set_times(ev, start, end, all_day)
         cal.add_component(ev)
         url = cal_url if cal_url.endswith("/") else cal_url + "/"
         self._request("PUT", url + uid + ".ics", cal.to_ical(),
                       ctype="text/calendar; charset=utf-8", headers={"If-None-Match": "*"})
+
+    def update_event(self, ev: Event, title: str, start, end, all_day: bool, location: str = "",
+                     description: str | None = None) -> None:
+        """서버의 원본을 받아 바꾼 항목만 고쳐 다시 저장 (알림 · 참석자 등 다른 정보는 그대로)."""
+        import icalendar
+        if not ev.href:
+            raise RuntimeError("일정 위치를 몰라 수정할 수 없습니다. 새로고침 후 다시 시도하세요.")
+        url = self._abs(ev.href)
+        cal = icalendar.Calendar.from_ical(self._request("GET", url, headers={"Accept": "text/calendar"}))
+        vevs = list(cal.walk("VEVENT"))
+        comp = next((v for v in vevs if str(v.get("UID", "")) == ev.uid and v.get("RECURRENCE-ID") is None),
+                    vevs[0] if vevs else None)
+        if comp is None:
+            raise RuntimeError("서버에서 일정을 찾을 수 없습니다. 새로고침 후 다시 시도하세요.")
+        keys = ["SUMMARY", "LOCATION", "DTSTART", "DTEND", "DURATION", "DTSTAMP", "LAST-MODIFIED", "SEQUENCE"]
+        if description is not None:
+            keys.append("DESCRIPTION")
+        seq = int(str(comp.get("SEQUENCE", 0) or 0) or 0)
+        for k in keys:
+            comp.pop(k, None)
+        comp.add("summary", title)
+        if location:
+            comp.add("location", location)
+        if description:
+            comp.add("description", description)
+        self._set_times(comp, start, end, all_day)
+        now = datetime.now(timezone.utc)
+        comp.add("dtstamp", now)
+        comp.add("last-modified", now)
+        comp.add("sequence", seq + 1)
+        self._request("PUT", url, cal.to_ical(), ctype="text/calendar; charset=utf-8")
+
+    def delete_event(self, ev: Event) -> None:
+        if not ev.href:
+            raise RuntimeError("일정 위치를 몰라 삭제할 수 없습니다. 새로고침 후 다시 시도하세요.")
+        self._request("DELETE", self._abs(ev.href))
 
 
 # ----------------------------------------------------------------------------
@@ -720,22 +769,50 @@ class GoogleCalendar:
                      end=ed.isoformat(), all_day=all_day, calendar=c["name"], cal_url=c["url"], color=color,
                      location=it.get("location", "") or "", description=(it.get("description") or "")[:1000],
                      read_only=not c.get("writable", True),
-                     uid=it.get("recurringEventId") or it.get("id", ""))
+                     uid=it.get("recurringEventId") or it.get("id", ""), eid=it.get("id", ""),
+                     recurring=bool(it.get("recurringEventId")))
 
-    def add_event(self, cal_key: str, title: str, start, end, all_day: bool, location: str = "") -> None:
+    def _cal_path(self, cal_key: str) -> str:
         import urllib.parse
         c = next((x for x in self.calendars() if x["url"] == cal_key), None)
         if c is None:
             raise RuntimeError("캘린더를 찾을 수 없습니다.")
-        body = {"summary": title}
-        if location:
-            body["location"] = location
+        return f"/calendars/{urllib.parse.quote(c['gid'], safe='')}/events"
+
+    @staticmethod
+    def _times(body: dict, start, end, all_day: bool):
         if all_day:
             body["start"], body["end"] = {"date": start.isoformat()}, {"date": end.isoformat()}
         else:
             body["start"] = {"dateTime": start.replace(tzinfo=local_tz()).isoformat()}
             body["end"] = {"dateTime": end.replace(tzinfo=local_tz()).isoformat()}
-        self._api("POST", f"/calendars/{urllib.parse.quote(c['gid'], safe='')}/events", body=body)
+
+    def add_event(self, cal_key: str, title: str, start, end, all_day: bool, location: str = "",
+                  description: str = "") -> None:
+        body = {"summary": title}
+        if location:
+            body["location"] = location
+        if description:
+            body["description"] = description
+        self._times(body, start, end, all_day)
+        self._api("POST", self._cal_path(cal_key), body=body)
+
+    def update_event(self, ev: Event, title: str, start, end, all_day: bool, location: str = "",
+                     description: str | None = None) -> None:
+        import urllib.parse
+        if not ev.eid:
+            raise RuntimeError("새로고침 후 다시 시도하세요.")
+        body = {"summary": title, "location": location}
+        if description is not None:
+            body["description"] = description
+        self._times(body, start, end, all_day)
+        self._api("PATCH", self._cal_path(ev.cal_url) + "/" + urllib.parse.quote(ev.eid, safe=""), body=body)
+
+    def delete_event(self, ev: Event) -> None:
+        import urllib.parse
+        if not ev.eid:
+            raise RuntimeError("새로고침 후 다시 시도하세요.")
+        self._api("DELETE", self._cal_path(ev.cal_url) + "/" + urllib.parse.quote(ev.eid, safe=""))
 
 
 def google_oauth_flow(client_id: str, client_secret: str, open_browser=None, timeout: int = 300,
@@ -845,6 +922,8 @@ class ICSCalendar:
 
     def add_event(self, *a, **kw):
         raise RuntimeError("iCal 주소 캘린더는 읽기 전용입니다.")
+
+    update_event = delete_event = add_event
 
 
 def make_provider(acct: dict, secret: str | None = None):
@@ -1107,6 +1186,7 @@ class CalendarWidget:
         self._press_tags = ()
         self._nbase = None                    # 변경 알림 비교 기준 (마지막 동기화 결과)
         self._own_adds: set = set()           # 위젯에서 직접 추가한 일정은 알리지 않음
+        self._own_edits: set = set()          # 위젯에서 직접 고치거나 지운 일정도 알리지 않음
         self.q: queue.Queue = queue.Queue()
         self.tray = None
         self.canvas = None
@@ -2268,6 +2348,12 @@ class CalendarWidget:
                 self._button(tg[4:])
                 return
         for tg in tags:
+            if tg.startswith("ev:"):
+                i = int(tg[3:])
+                if i < len(self._ev_index):
+                    self.open_event(*self._ev_index[i])
+                return
+        for tg in tags:
             if tg.startswith("day:"):
                 self._day_clicked(date.fromisoformat(tg[4:]))
                 return
@@ -2330,12 +2416,8 @@ class CalendarWidget:
         tags = self._tags_at()
         if any(tg.startswith("btn:") for tg in tags) or "opslider" in tags:
             return
-        for tg in tags:
-            if tg.startswith("ev:"):
-                i = int(tg[3:])
-                if i < len(self._ev_index):
-                    self.open_event_web(*self._ev_index[i])
-                return
+        if any(tg.startswith("ev:") for tg in tags):
+            return  # 한 번 클릭으로 이미 상세 창이 열림
         tl = getattr(self, "_tl", None) if self.view in ("day", "week") else None
         at = None
         if tl and tl["gy0"] <= e.y <= tl["gy1"]:
@@ -2421,6 +2503,28 @@ class CalendarWidget:
             m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
         finally:
             m.grab_release()
+
+    def open_event(self, ev: Event, d: date | None = None):
+        """일정 상세 창 (수정 · 삭제)."""
+        EventDialog(self, ev, d or ev.start_dt.date())
+
+    def can_edit(self, ev: Event) -> tuple[bool, str]:
+        if self.demo:
+            return True, ""
+        a = self.account_of(ev)
+        typ = (a or {}).get("type")
+        cal = next((c for c in self.cal_info if c["url"] == ev.cal_url), {})
+        if a is None or typ == "ics" or ev.read_only or not cal.get("writable", True):
+            return False, "읽기 전용 캘린더라 여기서는 바꿀 수 없어요."
+        if ev.recurring:
+            return False, "반복 일정은 웹 캘린더에서 바꿔 주세요. (이번만 바꿀지, 전체를 바꿀지 고를 수 있어요)"
+        if (typ in ("naver", "caldav") and not ev.href) or (typ == "google" and not ev.eid):
+            return False, "새로고침한 뒤 다시 열면 바꿀 수 있어요."
+        return True, ""
+
+    def web_kind(self, ev: Event) -> str:
+        a = self.account_of(ev)
+        return (a or {}).get("type") or ("google" if ev.account == "demo-google" else "naver" if self.demo else "")
 
     def open_event_web(self, ev: Event, d: date):
         a = self.account_of(ev)
@@ -2846,6 +2950,9 @@ class CalendarWidget:
         for kind, ev, prev in changes:
             if kind == "add" and (ev.cal_url, ev.title) in self._own_adds:
                 self._own_adds.discard((ev.cal_url, ev.title))  # 위젯에서 직접 추가한 일정
+                continue
+            if kind in ("change", "delete") and (ev.cal_url, ev.uid or ev.title) in self._own_edits:
+                self._own_edits.discard((ev.cal_url, ev.uid or ev.title))  # 위젯에서 직접 고친 일정
                 continue
             if not kinds.get(kind, True) or ev.account in off_acc or ev.cal_url in off_cal:
                 continue
@@ -4749,10 +4856,11 @@ def parse_time_loose(s: str) -> time:
 
 
 class AddEventDialog:
-    def __init__(self, app: CalendarWidget, d: date, at: time | None = None):
+    def __init__(self, app: CalendarWidget, d: date, at: time | None = None, edit: Event | None = None):
         self.app = app
+        self.edit = edit
         self.win = w = tk.Toplevel(app.root)
-        w.title("일정 추가")
+        w.title("일정 수정" if edit else "일정 추가")
         w.resizable(False, False)
         w.attributes("-topmost", True)
 
@@ -4779,6 +4887,23 @@ class AddEventDialog:
             self.v_end = tk.StringVar(value=f"{min(23, start_h + 1):02d}:00")
         self.v_loc = tk.StringVar()
         self.v_cal = tk.StringVar(value=self.cal_labels[idx] if cals else "")
+        if edit is not None:  # 수정: 원래 값으로 채우고, 캘린더는 그대로
+            c = next((x for x in app.cal_info if x["url"] == edit.cal_url), None) or dict(
+                url=edit.cal_url, name=edit.calendar, color=edit.color, account=edit.account)
+            self.cals = cals = [c]
+            idx = 0
+            self.cal_labels = [c["name"] + (f"  ·  {c['account_label']}" if c.get("account_label") else "")]
+            self.v_cal.set(self.cal_labels[0])
+            sd, ed = edit.start_dt, edit.end_dt
+            self.v_title.set(edit.title)
+            self.v_date.set(sd.date().isoformat())
+            last_d = (ed - timedelta(days=1)).date() if edit.all_day else ed.date()
+            self.v_end_date.set(max(last_d, sd.date()).isoformat())
+            self.v_timed.set("allday" if edit.all_day else "timed")
+            if not edit.all_day:
+                self.v_start.set(f"{sd:%H:%M}")
+                self.v_end.set(f"{ed:%H:%M}")
+            self.v_loc.set(edit.location)
 
         kit = self.kit = UIKit(app, w)
         P, px = kit.P, kit.px
@@ -4786,7 +4911,7 @@ class AddEventDialog:
         frm = tk.Frame(w, bg=P["bg"])
         frm.pack(fill="both", expand=True, padx=px(24), pady=px(20))
         frm.columnconfigure(1, weight=1)
-        kit.lbl(frm, "일정 추가", 14, True).grid(row=0, column=0, columnspan=2, sticky="w")
+        kit.lbl(frm, "일정 수정" if edit else "일정 추가", 14, True).grid(row=0, column=0, columnspan=2, sticky="w")
         kit.lbl(frm, f"{d.month}월 {d.day}일 ({WEEKDAYS[d.weekday()]})", 9, fg=P["sub"]).grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(0, px(14)))
         r = 2
@@ -4828,6 +4953,15 @@ class AddEventDialog:
         label("장소", r)
         kit.entry(frm, self.v_loc, 34).grid(row=r, column=1, sticky="we", pady=px(5), ipady=px(1))
         r += 1
+        label("메모", r)
+        self.t_desc = tk.Text(frm, height=3, width=34, font=kit.font(10), bg=P["card2"], fg=P["fg"],
+                              insertbackground=P["fg"], highlightthickness=1, bd=px(5), relief="flat",
+                              highlightbackground=P["border"], highlightcolor=P["accent"], wrap="char")
+        self.t_desc.grid(row=r, column=1, sticky="we", pady=px(5))
+        if edit is not None and edit.description:
+            self.t_desc.insert("1.0", edit.description)
+        self.t_desc.bind("<Return>", lambda ev: None)  # 메모 안의 Enter 는 줄바꿈
+        r += 1
         label("캘린더", r)
         f = tkfont.Font(root=w, font=kit.font(10))
         cw = max([f.measure(x) for x in self.cal_labels] + [px(120)]) + px(64)
@@ -4844,10 +4978,10 @@ class AddEventDialog:
         r += 1
         btns = tk.Frame(frm, bg=P["bg"])
         btns.grid(row=r, column=0, columnspan=2, sticky="e", pady=(px(14), 0))
-        self.btn_ok = kit.btn(btns, "추가", self.save, "primary")
+        self.btn_ok = kit.btn(btns, "저장" if edit else "추가", self.save, "primary")
         self.btn_ok.pack(side="right")
         kit.btn(btns, "취소", w.destroy).pack(side="right", padx=(0, px(8)))
-        w.bind("<Return>", lambda ev: self.save())
+        w.bind("<Return>", lambda ev: None if ev.widget is self.t_desc else self.save())
         w.bind("<Escape>", lambda ev: w.destroy())
         self._toggle()
         center(w, app.root)
@@ -4930,15 +5064,27 @@ class AddEventDialog:
             return
         cal = self.cals[self.cal_labels.index(self.v_cal.get())]
         loc = self.v_loc.get().strip()
-        self.app.cfg["last_calendar"] = cal["url"]
-        self.app.cfg["add_timed"] = not all_day
-        self.app._save_cfg()
+        desc = self.t_desc.get("1.0", "end").strip()
+        edit = self.edit
+        if edit is None:
+            self.app.cfg["last_calendar"] = cal["url"]
+            self.app.cfg["add_timed"] = not all_day
+            self.app._save_cfg()
 
+        if self.app.demo and edit is not None:
+            s = datetime.combine(start, time.min) if all_day else start
+            e = datetime.combine(end, time.min) if all_day else end
+            edit.title, edit.start, edit.end, edit.all_day = title, s.isoformat(), e.isoformat(), all_day
+            edit.location, edit.description = loc, desc
+            self.app.events.sort(key=lambda x: (x.start_dt, not x.all_day))
+            self.win.destroy()
+            self.app.events_changed()
+            return
         if self.app.demo:
             s = datetime.combine(start, time.min) if all_day else start
             e = datetime.combine(end, time.min) if all_day else end
             self.app.events.append(Event(title, s.isoformat(), e.isoformat(), all_day, cal["name"], cal["url"],
-                                         cal["color"], loc, account=cal.get("account", "")))
+                                         cal["color"], loc, desc, account=cal.get("account", "")))
             self.app.events.sort(key=lambda x: (x.start_dt, not x.all_day))
             self.win.destroy()
             self.app.events_changed()
@@ -4957,8 +5103,13 @@ class AddEventDialog:
                 prov = make_provider(acct)
                 if prov is None:
                     raise RuntimeError("계정 로그인 정보가 없습니다. 설정에서 다시 연결하세요.")
-                self.app._own_adds.add((cal["url"], title))
-                prov.add_event(cal["url"], title, start, end, all_day, loc)
+                if edit is not None:
+                    self.app._own_edits.add((edit.cal_url, edit.uid or edit.title))
+                    prov.update_event(edit, title, start, end, all_day, loc,
+                                      None if desc == edit.description.strip() else desc)
+                else:
+                    self.app._own_adds.add((cal["url"], title))
+                    prov.add_event(cal["url"], title, start, end, all_day, loc, desc)
                 self.app.q.put(("call", self._done))
             except Exception as ex:
                 trace = "\n  ".join(getattr(prov, "trace", []) or [])
@@ -4978,6 +5129,148 @@ class AddEventDialog:
         if self.win.winfo_exists():
             self.btn_ok.set_enabled(True)
             self.lbl_msg.configure(text="⚠ " + msg, foreground="#d33")
+
+
+class EventDialog:
+    """일정 상세: 시간 · 캘린더 · 장소 · 메모 + 수정 · 삭제 · 웹에서 열기."""
+    _cur = None
+
+    def __init__(self, app: CalendarWidget, ev: Event, d: date):
+        old = EventDialog._cur
+        if old is not None:
+            try:
+                old.win.destroy()
+            except tk.TclError:
+                pass
+        EventDialog._cur = self
+        self.app, self.ev, self.d = app, ev, d
+        self.win = w = tk.Toplevel(app.root)
+        w.title("일정 정보")
+        w.resizable(False, False)
+        w.attributes("-topmost", True)
+        kit = self.kit = UIKit(app, w)
+        P, px = kit.P, kit.px
+        w.configure(bg=P["bg"])
+        frm = tk.Frame(w, bg=P["bg"])
+        frm.pack(fill="both", expand=True, padx=px(24), pady=px(20))
+        frm.columnconfigure(1, weight=1)
+        self.editable, why = app.can_edit(ev)
+        colr = app.col(ev)
+        # 머리: 색 막대 + 제목
+        head = tk.Frame(frm, bg=P["bg"])
+        head.grid(row=0, column=0, columnspan=2, sticky="we", pady=(0, px(16)))
+        tk.Label(head, image=app._rimg(max(3, px(5)), px(42), app.R, colr), bg=P["bg"], bd=0).pack(
+            side="left", anchor="n", pady=(px(2), 0))
+        tt = tk.Frame(head, bg=P["bg"])
+        tt.pack(side="left", padx=(px(12), 0), fill="x")
+        kit.lbl(tt, ev.title, 15, True, justify="left", wraplength=px(380)).pack(anchor="w")
+        a = app.account_of(ev)
+        kit.lbl(tt, ev.calendar + (f" · {account_label(a)}" if a else ""), 9, fg=P["sub"]).pack(anchor="w")
+        # 내용
+        sd = ev.start_dt
+        when = when_text(ev)
+        if len(ev.days()) == 1:  # 하루짜리는 날짜를 앞에 (여러 날 일정은 when_text 에 날짜가 있음)
+            when = f"{sd.month}월 {sd.day}일 ({WEEKDAYS[sd.weekday()]})  " + ("하루 종일" if ev.all_day else when)
+        rows = [("시간", when + ("  · 반복" if ev.recurring else ""))]
+        if ev.location:
+            rows.append(("장소", ev.location))
+        if ev.description:
+            desc = ev.description if len(ev.description) <= 600 else ev.description[:600] + "…"
+            rows.append(("메모", desc))
+        r = 1
+        for name, val in rows:
+            kit.lbl(frm, name, 10, fg=P["sub"]).grid(row=r, column=0, sticky="nw", pady=px(4), padx=(0, px(18)))
+            kit.lbl(frm, val, 10, justify="left", wraplength=px(360)).grid(row=r, column=1, sticky="w", pady=px(4))
+            r += 1
+        if not self.editable:
+            kit.lbl(frm, why, 9, fg=P["sub"], justify="left", wraplength=px(420)).grid(
+                row=r, column=0, columnspan=2, sticky="w", pady=(px(12), 0))
+            r += 1
+        self.msg = kit.lbl(frm, "", 9, fg=P["danger"], justify="left", wraplength=px(420))
+        self.msg.grid(row=r, column=0, columnspan=2, sticky="w", pady=(px(8), 0))
+        r += 1
+        btns = tk.Frame(frm, bg=P["bg"])
+        btns.grid(row=r, column=0, columnspan=2, sticky="we", pady=(px(12), 0))
+        self.btn_del = None
+        if self.editable:
+            self.btn_del = kit.btn(btns, "삭제", self.delete, "danger")
+            self.btn_del.pack(side="left")
+            self.btn_edit = kit.btn(btns, "수정", self.edit, "primary")
+            self.btn_edit.pack(side="right")
+        else:
+            kit.btn(btns, "닫기", self.close).pack(side="right")
+        if app.web_kind(ev) in ("google", "naver"):
+            kit.btn(btns, "웹에서 열기 ↗", lambda: app.open_event_web(ev, d)).pack(side="right", padx=(0, px(8)))
+        w.bind("<Escape>", lambda e: self.close())
+        w.bind("<Return>", lambda e: self.edit() if self.editable else self.close())
+        w.protocol("WM_DELETE_WINDOW", self.close)
+        w.minsize(px(380), 0)
+        center(w, app.root)
+        w.focus_force()
+
+    def close(self):
+        if EventDialog._cur is self:
+            EventDialog._cur = None
+        try:
+            self.win.destroy()
+        except tk.TclError:
+            pass
+
+    def edit(self):
+        self.close()
+        AddEventDialog(self.app, self.ev.start_dt.date(), edit=self.ev)
+
+    def delete(self):
+        ev, app = self.ev, self.app
+        if not messagebox.askyesno(APP_TITLE, f"'{ev.title}' 일정을 삭제할까요?\n\n캘린더에서도 지워지며 되돌릴 수 없습니다.",
+                                   parent=self.win):
+            return
+        if app.demo:
+            if ev in app.events:
+                app.events.remove(ev)
+            self.close()
+            app.events_changed()
+            return
+        acct = app.account_of(ev)
+        if acct is None:
+            self.msg.configure(text="이 일정의 계정을 찾을 수 없습니다. 새로고침 후 다시 시도하세요.")
+            return
+        self.btn_del.set_enabled(False)
+        self.btn_edit.set_enabled(False)
+        self.msg.configure(text="삭제 중…", fg=self.kit.P["sub"])
+
+        def work():
+            prov = None
+            try:
+                prov = make_provider(acct)
+                if prov is None:
+                    raise RuntimeError("계정 로그인 정보가 없습니다. 설정에서 다시 연결하세요.")
+                app._own_edits.add((ev.cal_url, ev.uid or ev.title))
+                prov.delete_event(ev)
+                app.q.put(("call", self._deleted))
+            except Exception as ex:
+                trace = "\n  ".join(getattr(prov, "trace", []) or [])
+                log_error(f"delete: {ex}\n  {trace}\n{dav_body(ex)}" + traceback.format_exc())
+                msg = str(ex) if isinstance(ex, RuntimeError) else friendly_error(ex)
+                app.q.put(("call", lambda: self._failed(msg)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _deleted(self):
+        if self.ev in self.app.events:
+            self.app.events.remove(self.ev)
+        self.close()
+        self.app.events_changed()
+        self.app.fetched_range = None
+        self.app.refresh()
+
+    def _failed(self, msg):
+        try:
+            self.btn_del.set_enabled(True)
+            self.btn_edit.set_enabled(True)
+            self.msg.configure(text="⚠ " + msg, fg=self.kit.P["danger"])
+        except tk.TclError:
+            pass
 
 
 class DayWindow:
@@ -5108,13 +5401,15 @@ class DayWindow:
                 self.set_day(self.d + timedelta(days=1))
             elif tg == "btn:add":
                 self.app.open_add_event(self.d)
+            elif tg.startswith("wev:"):
+                self.app.open_event(self.evs[int(tg[4:])], self.d)
+                return
 
     def _double(self, e):
         for tg in self._tags():
             if tg.startswith("btn:"):
                 return
             if tg.startswith("wev:"):
-                self.app.open_event_web(self.evs[int(tg[4:])], self.d)
                 return
         self.app.open_add_event(self.d)
 
