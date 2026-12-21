@@ -1,0 +1,5 @@
+icalendar>=5.0
+recurring-ical-events>=2.0
+keyring>=24
+pillow>=10
+pystray>=0.19

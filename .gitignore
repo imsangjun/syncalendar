@@ -1,0 +1,8 @@
+# 빌드 결과물 (exe 는 build.ps1 로 만듦)
+dist/
+build/
+*.spec
+__pycache__/
+*.pyc
+.venv/
+venv/
