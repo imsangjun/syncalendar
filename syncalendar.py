@@ -97,6 +97,8 @@ THEMES = {
                  seg="#2A2D32", seg_on="#3B3F46", border="#3A3E45"),
 }
 
+THEME_LABELS = {"light": "라이트", "dark": "다크", "system": "시스템 설정 따르기"}
+
 DEFAULT_CONFIG = {
     "username": "",
     "server": DEFAULT_SERVER,
@@ -1059,6 +1061,52 @@ def hwnd_of(widget) -> int:
         return 0
 
 
+def system_theme() -> str:
+    """OS 의 앱 테마 ("light" / "dark"). 알 수 없으면 light."""
+    try:
+        if IS_WIN:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+                v, _ = winreg.QueryValueEx(k, "AppsUseLightTheme")
+            return "light" if v else "dark"
+        if IS_MAC:
+            import subprocess
+            r = subprocess.run(["defaults", "read", "-g", "AppleInterfaceStyle"],
+                               capture_output=True, text=True, timeout=2)
+            return "dark" if "dark" in r.stdout.lower() else "light"
+    except Exception:
+        pass
+    return "light"
+
+
+def style_titlebar(win, dark: bool, _tries: int = 0):
+    """창 제목 표시줄을 테마에 맞춤 (Windows 10/11 다크 제목 표시줄, Mac 은 darkaqua)."""
+    try:
+        if IS_MAC:
+            win.tk.call("::tk::unsupported::MacWindowStyle", "appearance", win._w,
+                        "darkaqua" if dark else "aqua")
+            return
+        if not IS_WIN:
+            return
+        win.update_idletasks()
+        hwnd = hwnd_of(win)
+        if not hwnd:
+            if _tries < 20:
+                win.after(30, lambda: style_titlebar(win, dark, _tries + 1))
+            return
+        val = ctypes.c_int(1 if dark else 0)
+        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (19 = 구버전 Windows 10)
+            if ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    ctypes.c_void_p(hwnd), attr, ctypes.byref(val), ctypes.sizeof(val)) == 0:
+                break
+        # 이미 보이는 창은 테두리를 다시 그려야 바로 바뀜
+        SWP = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020  # NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
+        ctypes.windll.user32.SetWindowPos(ctypes.c_void_p(hwnd), None, 0, 0, 0, 0, SWP)
+    except Exception:
+        pass
+
+
 def open_path(path: str) -> None:
     """파일·폴더를 OS 기본 프로그램으로 열기."""
     if IS_WIN:
@@ -1246,7 +1294,8 @@ class CalendarWidget:
     def __init__(self, demo: bool = False):
         self.demo = demo
         self.cfg = load_config()
-        self.theme = THEMES.get(self.cfg.get("theme"), THEMES["light"])
+        self._sys_theme = system_theme()
+        self.theme = THEMES[self.theme_name()]
         self.events: list[Event] = []
         self.cal_info: list[dict] = []
         self.fetched_range: tuple[date, date] | None = None
@@ -1327,6 +1376,7 @@ class CalendarWidget:
         self.root.after(200, self._poll_queue)
         self.root.after(300, self.refresh)
         self.root.after(60_000, self._tick)
+        self.root.after(5_000, self._watch_system_theme)
         self._schedule_auto_refresh()
         self._start_tray()
         self._apply_bubble()
@@ -1442,7 +1492,7 @@ class CalendarWidget:
         self._hide_tip()
         if self.canvas is not None:
             self.canvas.destroy()
-        self.theme = THEMES.get(self.cfg.get("theme"), THEMES["light"])
+        self.theme = THEMES[self.theme_name()]
         self._build()
         self.render()
         self.root.geometry(self._geom() if self.full else f"{self.W}x{self.H}+{x}+{y}")
@@ -1479,6 +1529,12 @@ class CalendarWidget:
         self.menu.add_cascade(label="레이아웃", menu=m_lay)
         self.menu.add_cascade(label="크기", menu=m_size)
         self.menu.add_cascade(label="날짜를 누르면", menu=m_click)
+        self.var_theme = tk.StringVar(value=self.cfg.get("theme", "light"))
+        m_theme = tk.Menu(self.menu, tearoff=0)
+        for key, label in THEME_LABELS.items():
+            m_theme.add_radiobutton(label=label, value=key, variable=self.var_theme,
+                                    command=lambda k=key: self.set_theme(k))
+        self.menu.add_cascade(label="테마", menu=m_theme)
         self.var_top = tk.BooleanVar(value=bool(self.cfg.get("topmost")))
         self.menu.add_checkbutton(label="항상 위에 표시", variable=self.var_top, command=self._toggle_topmost)
         self.var_notify = tk.BooleanVar(value=bool(self.cfg.get("notify", True)))
@@ -1490,6 +1546,49 @@ class CalendarWidget:
         self.menu.add_command(label="최소화", command=self.minimize)
         self.menu.add_separator()
         self.menu.add_command(label="종료", command=self.quit)
+
+    def theme_name(self) -> str:
+        """실제로 그릴 테마: 설정이 '시스템'이면 OS 테마를 따름."""
+        t = self.cfg.get("theme", "light")
+        if t == "system":
+            return getattr(self, "_sys_theme", "light")
+        return t if t in THEMES else "light"
+
+    def is_dark(self) -> bool:
+        return self.theme_name() == "dark"
+
+    def set_theme(self, mode: str):
+        self.cfg["theme"] = mode
+        if hasattr(self, "var_theme"):
+            self.var_theme.set(mode)
+        self._save_cfg()
+        self._sys_theme = system_theme()
+        self.apply_theme()
+
+    def apply_theme(self):
+        """위젯을 새 테마로 다시 그리고, 열린 창의 제목 표시줄·설정 창도 맞춤."""
+        self._rebuild()
+        dark = self.is_dark()
+        for top in self.root.winfo_children():
+            if isinstance(top, tk.Toplevel) and not top.overrideredirect():
+                style_titlebar(top, dark)
+        if self.bubble:
+            try:
+                self.bubble.draw()
+            except Exception:
+                pass
+        dlg = getattr(self, "_settings_dlg", None)
+        if dlg is not None and dlg.alive():
+            dlg.build()
+
+    def _watch_system_theme(self):
+        """'시스템 설정 따르기'일 때 OS 테마가 바뀌면 따라 바꿈."""
+        if self.cfg.get("theme") == "system":
+            t = system_theme()
+            if t != self._sys_theme:
+                self._sys_theme = t
+                self.apply_theme()
+        self.root.after(5_000, self._watch_system_theme)
 
     def set_day_click(self, mode: str):
         old = self.cfg.get("day_click", "bottom")
@@ -1547,7 +1646,7 @@ class CalendarWidget:
         return f"ev:{len(self._ev_index) - 1}"
 
     def col(self, ev: Event) -> str:
-        return vivid(ev.color) if self.cfg.get("theme") != "dark" else ev.color
+        return vivid(ev.color) if not self.is_dark() else ev.color
 
     def grid_range(self) -> tuple[date, date]:
         first = date(self.view_year, self.view_month, 1)
@@ -1685,7 +1784,7 @@ class CalendarWidget:
         w, h = int(x1 - x0), int(y1 - y0)
         if w < 4 or h < 4:
             return
-        dark = self.cfg.get("theme") == "dark"
+        dark = self.is_dark()
         img = self._tint_img(w, h, min(self.R, h / 2), (255, 255, 255, 26) if dark else (0, 0, 0, 20))
         c.create_image(int(x0), int(y0), anchor="nw", image=img, tags=("evhl",), state="disabled")
 
@@ -4175,6 +4274,7 @@ class SettingsDialog:
         self.k = ui_scale(app.root)
         self.win = w = tk.Toplevel(app.root)
         w.title(f"{APP_TITLE} - 설정")
+        style_titlebar(w, app.is_dark())
         w.resizable(False, False)
         w.attributes("-topmost", True)
         self.WW, self.WH = self.px(860), self.px(620)
@@ -4197,7 +4297,7 @@ class SettingsDialog:
 
     @property
     def P(self) -> dict:
-        if self.app.cfg.get("theme") == "dark":
+        if self.app.is_dark():
             return dict(bg="#1F2125", side="#18191C", card="#26292E", card2="#2C2F35", border="#35383E",
                         fg="#ECEDEE", sub="#8D939C", sel="#2B3A31", hover="#2A2D32", accent="#03C75A",
                         accent_fg="#FFFFFF", danger="#FF6B6E", ok="#3DD68C", off="#4A4F57")
@@ -4211,11 +4311,11 @@ class SettingsDialog:
 
     # ---------- 그림 (안티앨리어싱 PIL 이미지) ----------
     def _img(self, key, draw_fn, w, h):
-        k = (key, w, h, self.app.cfg.get("theme"))
+        k = (key, w, h, self.app.theme_name())
         if k not in self._imgs:
             from PIL import Image, ImageDraw, ImageTk
             s = 4
-            im = Image.new("RGBA", (w * s, h * s), (255, 255, 255, 0) if self.app.cfg.get("theme") != "dark"
+            im = Image.new("RGBA", (w * s, h * s), (255, 255, 255, 0) if not self.app.is_dark()
                            else (30, 32, 36, 0))
             draw_fn(ImageDraw.Draw(im), s, w * s, h * s)
             self._imgs[k] = ImageTk.PhotoImage(im.resize((w, h), Image.LANCZOS), master=self.win)
@@ -4710,7 +4810,8 @@ class SettingsDialog:
         self.section(f, "모양", "바꾸면 위젯에 바로 적용됩니다.")
         c = self.card(f)
         right = self.setting_row(c, "테마", first=True)
-        self.chips(right, [("light", "라이트"), ("dark", "다크")], cfg.get("theme", "light"), self._set_theme).pack()
+        self.chips(right, [("light", "라이트"), ("dark", "다크"), ("system", "시스템")], cfg.get("theme", "light"),
+                   self._set_theme).pack()
         right = self.setting_row(c, "레이아웃", LAYOUTS[app.layout][0])
         self.chips(right, list(self.LAY_SHORT.items()), app.layout,
                    lambda k: (app.set_view(layout=k), self.build())).pack()
@@ -4744,10 +4845,7 @@ class SettingsDialog:
         self.opacity_changed(float(cfg.get("opacity", 0.97)))
 
     def _set_theme(self, k):
-        self.app.cfg["theme"] = k
-        self.app._save_cfg()
-        self.app._rebuild()
-        self.build()
+        self.app.set_theme(k)
 
     def opacity_changed(self, op: float):
         cv = self.op_scale
@@ -5036,6 +5134,7 @@ class AccountDialog:
         parent = dlg.win if dlg is not None and dlg.alive() else app.root
         self.win = w = tk.Toplevel(parent)
         w.title(("계정 수정" if acct else "계정 추가") + f" - {ACCOUNT_TYPES.get(kind, kind)}")
+        style_titlebar(w, app.is_dark())
         w.resizable(False, False)
         w.attributes("-topmost", True)
         kit = self.kit = UIKit(app, w)
@@ -5296,6 +5395,7 @@ class AddEventDialog:
         self.edit = edit
         self.win = w = tk.Toplevel(app.root)
         w.title("일정 수정" if edit else "일정 추가")
+        style_titlebar(w, app.is_dark())
         w.resizable(False, False)
         w.attributes("-topmost", True)
 
@@ -5581,6 +5681,7 @@ class EventDialog:
         self.app, self.ev, self.d = app, ev, d
         self.win = w = tk.Toplevel(app.root)
         w.title("일정 정보")
+        style_titlebar(w, app.is_dark())
         w.resizable(False, False)
         w.attributes("-topmost", True)
         kit = self.kit = UIKit(app, w)
@@ -5738,6 +5839,7 @@ class DayWindow:
         self.evs: list[Event] = []
         self.win = w = tk.Toplevel(app.root)
         w.configure(bg=app.theme["bg"])
+        style_titlebar(w, app.is_dark())
         w.minsize(app.px(260), app.px(240))
         self.c = tk.Canvas(w, width=app.px(340), height=app.px(460), bg=app.theme["bg"],
                            highlightthickness=0, bd=0)
